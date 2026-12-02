@@ -1147,11 +1147,11 @@
     </div>
 
     <!-- SSH Host Key Mismatch Dialog -->
-    <div class="modal-overlay" id="hostKeyMismatchModal">
+    <div class="modal-overlay" id="hostKeyMismatchModal" role="dialog" aria-modal="true" aria-labelledby="hostKeyMismatchTitle" aria-describedby="hostKeyMismatchReason" tabindex="-1">
         <div class="glass-card modal-card host-key-card">
             <div class="drawer-hd auth-hd">
-                <span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="14" height="14"><path d="M12 3l9 4v5c0 5.2-3.8 8.3-9 9-5.2-.7-9-3.8-9-9V7l9-4z"/><path d="M12 8v4"/><circle cx="12" cy="16" r=".7" fill="currentColor"/></svg> SSH 主机身份已变化</span>
-                <button class="settings-close" type="button" onclick="hideHostKeyMismatchModal(true)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="14" height="14"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg></button>
+                <span id="hostKeyMismatchTitle"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="14" height="14"><path d="M12 3l9 4v5c0 5.2-3.8 8.3-9 9-5.2-.7-9-3.8-9-9V7l9-4z"/><path d="M12 8v4"/><circle cx="12" cy="16" r=".7" fill="currentColor"/></svg> SSH 主机身份已变化</span>
+                <button class="settings-close" type="button" aria-label="关闭" onclick="hideHostKeyMismatchModal(true)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="14" height="14"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg></button>
             </div>
             <div class="modal-body host-key-body">
                 <div class="host-key-warning" id="hostKeyMismatchReason">服务器可能重装过，也可能存在中间人攻击。请先通过可信渠道核对新指纹。</div>
@@ -1165,9 +1165,9 @@
                     <ul class="host-key-fingerprint-list" id="hostKeyExpected"><li>-</li></ul>
                 </div>
                 <div class="host-key-actions">
-                    <button class="drawer-add host-key-replace" type="button" onclick="submitHostKeyDecision('replace')">更新指纹并连接</button>
-                    <button class="drawer-add" type="button" onclick="submitHostKeyDecision('once')">仅本次信任</button>
-                    <button class="drawer-add host-key-cancel" type="button" onclick="hideHostKeyMismatchModal(true)">取消</button>
+                    <button class="drawer-add" type="button" data-host-key-action="replace" onclick="submitHostKeyDecision('replace')">更新指纹并连接</button>
+                    <button class="drawer-add" type="button" data-host-key-action="once" onclick="submitHostKeyDecision('once')">仅本次信任</button>
+                    <button class="drawer-add" type="button" data-host-key-action="cancel" onclick="hideHostKeyMismatchModal(true)">取消</button>
                 </div>
             </div>
         </div>
@@ -1430,6 +1430,19 @@
                         <button class="script-tool-btn primary" type="button" onclick="syncScriptBookmarks('auto')">智能同步</button>
                         <button class="script-tool-btn" type="button" onclick="syncScriptBookmarks('push')">本地上传</button>
                         <button class="script-tool-btn" type="button" onclick="syncScriptBookmarks('pull')">云端拉取</button>
+                    </div>
+                    <div class="auth-preferences-card">
+                        <div class="auth-section-title">个人设置</div>
+                        <div class="input-field">
+                            <label for="accountHostKeyPreference">SSH 主机指纹变化时的默认选项</label>
+                            <select id="accountHostKeyPreference" class="script-input" aria-describedby="accountHostKeyPreferenceHint">
+                                <option value="replace">更新指纹并连接</option>
+                                <option value="once">仅本次信任</option>
+                                <option value="cancel">取消</option>
+                            </select>
+                        </div>
+                        <p class="auth-hint" id="accountHostKeyPreferenceHint">弹窗会高亮该选项，等待你确认。</p>
+                        <button class="script-tool-btn primary auth-preferences-save" id="saveAccountPreferences" type="button" onclick="saveAccountPreferences()">保存偏好</button>
                     </div>
                     <div class="auth-password-card">
                         <div class="auth-section-title">修改密码</div>

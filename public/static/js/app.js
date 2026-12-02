@@ -821,7 +821,11 @@ function switchTab(idx, userActivated) {
     }
     document.body.classList.remove('active-rdp');
     if (typeof hideRdpAuthRetryModal === 'function') hideRdpAuthRetryModal(false);
-    setTimeout(function () { syncTermSize(s); try { s.term.focus(); } catch (e) { } }, 100);
+    setTimeout(function () {
+        syncTermSize(s);
+        if (sessions[activeIdx] !== s || (s.hostKeyMismatch && !s.hostKeyMismatch.dismissed)) return;
+        try { s.term.focus(); } catch (e) { }
+    }, 100);
     updateMetricsForActive();
     if (s._connected && (prevIdx !== idx || (!s.sysInfoTimer && !s.sysInfoStartTimer))) startTopbarMetricsPolling(s);
     updateFontSizeLabel();
@@ -996,6 +1000,10 @@ function formatHostKeyInfo(info) {
     return (info.algorithm || 'unknown') + ' · ' + (info.fingerprint || 'unknown');
 }
 
+function normalizeHostKeyPreference(value) {
+    return value === 'once' || value === 'cancel' ? value : 'replace';
+}
+
 function showHostKeyMismatchModal(session) {
     if (!session || !session.hostKeyMismatch) return;
     var modal = document.getElementById('hostKeyMismatchModal');
@@ -1016,7 +1024,14 @@ function showHostKeyMismatchModal(session) {
             : '<li>没有可用的旧指纹</li>';
     }
     if (reason) reason.textContent = data.reason || '服务器可能重装过，也可能存在中间人攻击。请先通过可信渠道核对新指纹。';
-    modal.classList.add('show');
+    var preference = normalizeHostKeyPreference(currentAccount && currentAccount.hostKeyPreference);
+    modal.querySelectorAll('[data-host-key-action]').forEach(function (button) {
+        button.classList.toggle('host-key-preferred', button.dataset.hostKeyAction === preference);
+    });
+    if (!modal.classList.contains('show')) {
+        modal.classList.add('show');
+        modal.focus();
+    }
 }
 
 function hideHostKeyMismatchModal(dismiss) {
@@ -3552,6 +3567,7 @@ function apiJSON(url, options) {
 function openAuthModal(mode) {
     if (mode) switchAuthMode(mode);
     updateAccountUI();
+    loadAccountPreferencesForm();
     document.getElementById('authModal').classList.add('show');
     refreshRegistrationPolicy();
     setTimeout(function () {
@@ -3740,10 +3756,12 @@ function refreshActiveScriptWorkspaceUI() {
 function applyCurrentAccount(account) {
     var next = account && account.username ? {
         username: String(account.username).trim().toLowerCase(),
-        isAdmin: !!account.isAdmin
+        isAdmin: !!account.isAdmin,
+        hostKeyPreference: normalizeHostKeyPreference(account.hostKeyPreference)
     } : null;
     var previousName = scriptAccountName(currentAccount);
     var nextName = scriptAccountName(next);
+    var previousHostKeyPreference = normalizeHostKeyPreference(currentAccount && currentAccount.hostKeyPreference);
     currentAccount = next;
     if (previousName !== nextName) {
         cancelPendingScriptSync();
@@ -3759,6 +3777,12 @@ function applyCurrentAccount(account) {
         }
     }
     updateAccountUI();
+    var hostKeyPreferenceChanged = previousHostKeyPreference !== normalizeHostKeyPreference(next && next.hostKeyPreference);
+    if (previousName !== nextName || hostKeyPreferenceChanged) loadAccountPreferencesForm();
+    if (hostKeyPreferenceChanged) {
+        var hostKeyModal = document.getElementById('hostKeyMismatchModal');
+        if (hostKeyModal && hostKeyModal.classList.contains('show')) updateHostKeyMismatchModalForActive();
+    }
     if (currentAccount && currentAccount.isAdmin) {
         resumeVersionUpdateIfNeeded();
     } else {
@@ -3824,7 +3848,8 @@ function submitAuthForm() {
             authStateGeneration++;
             applyCurrentAccount({
                 username: res.data && res.data.username ? res.data.username : username.toLowerCase(),
-                isAdmin: !!(res.data && res.data.isAdmin)
+                isAdmin: !!(res.data && res.data.isAdmin),
+                hostKeyPreference: res.data && res.data.hostKeyPreference
             });
             accountAutoSynced = currentAccount.username;
             broadcastAuthStateChange();
@@ -3876,6 +3901,39 @@ function changeAccountPassword() {
             showToast(res.msg || '密码已修改', 'success');
         })
         .catch(function (err) { showToast(err.msg || '密码修改失败', 'error'); });
+}
+
+function loadAccountPreferencesForm() {
+    var select = document.getElementById('accountHostKeyPreference');
+    if (select && !select.disabled) select.value = normalizeHostKeyPreference(currentAccount && currentAccount.hostKeyPreference);
+}
+
+function saveAccountPreferences() {
+    if (!currentAccount) return;
+    var username = currentAccount.username;
+    var select = document.getElementById('accountHostKeyPreference');
+    var button = document.getElementById('saveAccountPreferences');
+    if (button.disabled) return;
+    var preference = select.value;
+    select.disabled = button.disabled = true;
+    return apiJSON('/api/auth/preferences', {
+        method: 'PUT',
+        body: { account: username, hostKeyPreference: preference }
+    })
+        .then(function (res) {
+            if (!currentAccount || currentAccount.username !== username) return;
+            currentAccount.hostKeyPreference = normalizeHostKeyPreference(res.data.hostKeyPreference);
+            refreshAccountState();
+            showToast('个人偏好已保存', 'success');
+        })
+        .catch(function (err) {
+            showToast(err.msg || '个人偏好保存失败', 'error');
+            if (err.status === 401 || err.status === 409) refreshAccountState();
+        })
+        .finally(function () {
+            select.disabled = button.disabled = false;
+            loadAccountPreferencesForm();
+        });
 }
 
 function requireAdminAccountAccess() {
@@ -4107,7 +4165,7 @@ function refreshAccountState() {
         .then(function (res) {
             if (requestGeneration !== authStateGeneration) return;
             var d = res.data || {};
-            applyCurrentAccount(d.loggedIn ? { username: d.username, isAdmin: !!d.isAdmin } : null);
+            applyCurrentAccount(d.loggedIn ? d : null);
             if (currentAccount && accountAutoSynced !== currentAccount.username) {
                 accountAutoSynced = currentAccount.username;
                 syncScriptBookmarks('auto', true);

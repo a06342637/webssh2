@@ -59,10 +59,11 @@ var (
 const updaterComposeProject = "webssh-updater"
 
 type StoredUser struct {
-	Username     string `json:"username"`
-	PasswordHash string `json:"passwordHash"`
-	CreatedAt    int64  `json:"createdAt"`
-	IsAdmin      bool   `json:"isAdmin"`
+	Username          string `json:"username"`
+	PasswordHash      string `json:"passwordHash"`
+	CreatedAt         int64  `json:"createdAt"`
+	IsAdmin           bool   `json:"isAdmin"`
+	HostKeyPreference string `json:"hostKeyPreference,omitempty"`
 }
 
 type StoredSession struct {
@@ -498,16 +499,13 @@ func (s *AccountStore) saveAdminLocked(username, password string, created bool) 
 		return err
 	}
 	user := s.db.Users[username]
-	createdAt := user.CreatedAt
-	if created || createdAt == 0 {
-		createdAt = time.Now().UnixMilli()
+	if created || user.CreatedAt == 0 {
+		user.CreatedAt = time.Now().UnixMilli()
 	}
-	s.db.Users[username] = StoredUser{
-		Username:     username,
-		PasswordHash: string(hash),
-		CreatedAt:    createdAt,
-		IsAdmin:      true,
-	}
+	user.Username = username
+	user.PasswordHash = string(hash)
+	user.IsAdmin = true
+	s.db.Users[username] = user
 	return nil
 }
 
@@ -939,7 +937,9 @@ func AuthLogin(c *gin.Context) {
 		return
 	}
 	setLoginCookie(c, token, expires)
-	c.JSON(http.StatusOK, gin.H{"ok": true, "msg": "登录成功", "data": gin.H{"username": username, "isAdmin": currentUser.IsAdmin}})
+	c.JSON(http.StatusOK, gin.H{"ok": true, "msg": "登录成功", "data": gin.H{
+		"username": username, "isAdmin": currentUser.IsAdmin, "hostKeyPreference": currentUser.HostKeyPreference,
+	}})
 }
 
 func AuthChangePassword(c *gin.Context) {
@@ -1051,7 +1051,53 @@ func AuthMe(c *gin.Context) {
 	accountStore.mu.RLock()
 	user := accountStore.db.Users[username]
 	accountStore.mu.RUnlock()
-	c.JSON(http.StatusOK, gin.H{"ok": true, "data": gin.H{"loggedIn": true, "username": username, "isAdmin": user.IsAdmin}})
+	c.JSON(http.StatusOK, gin.H{"ok": true, "data": gin.H{
+		"loggedIn": true, "username": username, "isAdmin": user.IsAdmin, "hostKeyPreference": user.HostKeyPreference,
+	}})
+}
+
+func AuthSetPreferences(c *gin.Context) {
+	username, ok := requireAccount(c)
+	if !ok {
+		return
+	}
+	var req struct {
+		Account           string `json:"account"`
+		HostKeyPreference string `json:"hostKeyPreference"`
+	}
+	if err := bindStrictJSON(c, &req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"ok": false, "msg": "请求格式不正确"})
+		return
+	}
+	if req.Account != username {
+		c.JSON(http.StatusConflict, gin.H{"ok": false, "msg": "当前登录账号已变化，请重新打开个人设置"})
+		return
+	}
+	switch req.HostKeyPreference {
+	case "replace", "once", "cancel":
+	default:
+		c.JSON(http.StatusBadRequest, gin.H{"ok": false, "msg": "无效的主机指纹处理偏好"})
+		return
+	}
+	token, _ := c.Cookie(sessionCookieName)
+	accountStore.mu.Lock()
+	defer accountStore.mu.Unlock()
+	if !accountStore.sessionMatchesAccountLocked(token, username) {
+		c.JSON(http.StatusUnauthorized, gin.H{"ok": false, "msg": "请先登录"})
+		return
+	}
+	previous := accountStore.db.Users[username]
+	if previous.HostKeyPreference != req.HostKeyPreference {
+		user := previous
+		user.HostKeyPreference = req.HostKeyPreference
+		accountStore.db.Users[username] = user
+		if err := accountStore.saveLocked(); err != nil {
+			accountStore.db.Users[username] = previous
+			c.JSON(http.StatusInternalServerError, gin.H{"ok": false, "msg": "个人偏好保存失败"})
+			return
+		}
+	}
+	c.JSON(http.StatusOK, gin.H{"ok": true, "data": gin.H{"hostKeyPreference": req.HostKeyPreference}})
 }
 
 func AdminListAccounts(c *gin.Context) {

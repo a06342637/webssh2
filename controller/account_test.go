@@ -95,6 +95,49 @@ type accountRequestHookReader struct {
 	hook   func()
 }
 
+func TestAuthSetPreferencesPersistsOnlyForCurrentAccount(t *testing.T) {
+	adminToken := installTestAccountStore(t)
+	memberToken := createAccountSessionForTest(t, "member1")
+	const path = "/api/auth/preferences"
+	for _, tc := range []struct {
+		token, username, preference string
+		status                      int
+	}{
+		{"", "member1", "once", http.StatusUnauthorized},
+		{memberToken, "admin", "once", http.StatusConflict},
+		{memberToken, "member1", "automatic", http.StatusBadRequest},
+		{memberToken, "member1", "once", http.StatusOK},
+	} {
+		response := performAccountJSON(t, AuthSetPreferences, http.MethodPut, path, map[string]string{
+			"account": tc.username, "hostKeyPreference": tc.preference,
+		}, tc.token)
+		if response.Code != tc.status {
+			t.Fatalf("preference %q for %q: got %d, want %d: %s", tc.preference, tc.username, response.Code, tc.status, response.Body.String())
+		}
+	}
+	reloaded := &AccountStore{path: accountStore.path}
+	if err := reloaded.load(); err != nil {
+		t.Fatal(err)
+	}
+	if got := reloaded.db.Users["member1"].HostKeyPreference; got != "once" {
+		t.Fatalf("stored member preference = %q, want once", got)
+	}
+	if got := reloaded.db.Users["admin"].HostKeyPreference; got != "" {
+		t.Fatalf("another account's preference changed to %q", got)
+	}
+	response := performAccountJSON(t, AuthMe, http.MethodGet, "/api/auth/me", nil, memberToken)
+	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), `"hostKeyPreference":"once"`) {
+		t.Fatalf("/auth/me did not return the saved preference: %s", response.Body.String())
+	}
+	makeAccountStorePersistenceFail(t)
+	response = performAccountJSON(t, AuthSetPreferences, http.MethodPut, path, map[string]string{
+		"account": "admin", "hostKeyPreference": "cancel",
+	}, adminToken)
+	if response.Code != http.StatusInternalServerError || accountStore.db.Users["admin"].HostKeyPreference != "" {
+		t.Fatalf("failed save changed the admin preference: %d %s", response.Code, response.Body.String())
+	}
+}
+
 func (reader *accountRequestHookReader) Read(buffer []byte) (int, error) {
 	if reader.hook != nil {
 		hook := reader.hook

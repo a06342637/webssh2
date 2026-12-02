@@ -815,8 +815,8 @@ input[type="range"]::-webkit-slider-thumb{-webkit-appearance:none;width:16px;hei
 .host-key-fingerprint-list li{padding:8px 10px;border:1px solid var(--brd);border-radius:var(--rs);background:var(--inp);font-family:'WebSSH JetBrains Mono',monospace;font-size:11px;color:var(--t1);overflow-wrap:anywhere;word-break:break-word}
 .host-key-actions{display:grid;grid-template-columns:1.25fr 1fr .72fr;gap:8px;margin-top:2px}
 .host-key-actions .drawer-add{margin:0;border-style:solid;padding:10px;font-size:12px}
-.host-key-replace{border-color:rgba(0,212,255,.48)!important;color:var(--c1)!important}
-.host-key-cancel{color:var(--t2)!important}
+.host-key-actions .host-key-preferred{border-color:var(--c1);background:var(--c1g);color:var(--c1);font-weight:700}
+.host-key-actions .drawer-add:focus-visible{outline:2px solid var(--c1);outline-offset:2px}
 .auth-card{width:400px;max-width:min(92vw,400px)}
 .auth-hd{justify-content:space-between;padding:14px 16px}
 .auth-body{gap:10px;padding:14px}
@@ -840,6 +840,8 @@ input[type="range"]::-webkit-slider-thumb{-webkit-appearance:none;width:16px;hei
 .auth-user-avatar{width:34px;height:34px;border-radius:50%;display:flex;align-items:center;justify-content:center;background:linear-gradient(135deg,var(--c1),var(--c2));box-shadow:0 0 16px rgba(0,212,255,.16)}
 .auth-user-name{font-size:15px;font-weight:700;color:var(--t1)}
 .auth-sync-actions{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;margin-top:10px}
+.auth-preferences-card{margin-top:10px;padding:12px;border:1px solid var(--brd);border-radius:var(--rs);background:var(--inp)}
+.auth-preferences-save{width:100%;margin-top:8px}
 .auth-password-card{margin-top:10px;padding:12px;border:1px solid var(--brd);border-radius:var(--rs);background:rgba(0,0,0,.08)}
 .auth-section-title{font-size:12px;font-weight:700;color:var(--c1);margin-bottom:10px}
 .auth-password-card .input-row{gap:8px}

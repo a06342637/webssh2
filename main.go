@@ -249,6 +249,7 @@ func main() {
 		accountWrites.POST("/auth/login", controller.AuthLogin)
 		accountWrites.POST("/auth/change-password", controller.AuthChangePassword)
 		accountWrites.POST("/auth/logout", controller.AuthLogout)
+		accountWrites.PUT("/auth/preferences", controller.AuthSetPreferences)
 		accountWrites.POST("/scripts/sync", controller.SyncScriptBookmarks)
 		accountWrites.POST("/share", controller.CreateShare)
 		accountWrites.DELETE("/shares/:id", controller.DeleteShare)
