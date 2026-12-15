@@ -546,6 +546,20 @@ function scheduleTermSizeSync(session, delay) {
 
 var TERM_WRITE_FLUSH_BYTES = 65536;
 
+function clearTermWriteQueue(session) {
+    if (!session) return;
+    if (session._writeFrame) {
+        if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(session._writeFrame);
+        session._writeFrame = 0;
+    }
+    if (session._visualFitFrame) {
+        if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(session._visualFitFrame);
+        session._visualFitFrame = 0;
+    }
+    session._writeQueue = [];
+    session._writeQueueBytes = 0;
+}
+
 function flushTermWriteQueue(session) {
     if (!session) return;
     if (session._writeFrame) {
@@ -1335,6 +1349,7 @@ function invalidateSessionConnection(session) {
     if (!session) return;
     session._connectGeneration = (session._connectGeneration || 0) + 1;
     clearTerminalInputQueue(session);
+    clearTermWriteQueue(session);
     stopServerInfoNetStream(session);
     stopTopbarMetricsPolling(session);
 }
@@ -1349,6 +1364,7 @@ function connectSession(session) {
     if (session._sizeSyncTimer) { clearTimeout(session._sizeSyncTimer); session._sizeSyncTimer = null; }
     session._lastSentSize = null;
     clearTerminalInputQueue(session);
+    clearTermWriteQueue(session);
     // 容器还没布局完时 fit() 可能量不出尺寸，兜底成和后端一致的默认值，
     // 避免把 0 或 NaN 当作列数带进 pty。
     var cols = session.term.cols > 0 ? session.term.cols : 150;

@@ -164,3 +164,11 @@ func AllowBasicAuthAttempt(c *gin.Context) bool {
 	c.Abort()
 	return false
 }
+
+func AllowGatewayProbeAttempt(c *gin.Context) bool {
+	if allowAuthAttempt(c, "gateway-probe", 30, time.Minute) {
+		return true
+	}
+	c.Abort()
+	return false
+}

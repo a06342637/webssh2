@@ -8,6 +8,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"time"
 )
 
 var blockedEgressCIDRs = mustParseEgressCIDRs(
@@ -166,8 +167,34 @@ func ValidateEgressTarget(ctx context.Context, host string) ([]net.IP, error) {
 	return ips, nil
 }
 
+func interleaveIPFamilies(ips []net.IP) []net.IP {
+	if len(ips) <= 1 {
+		return ips
+	}
+	var v6, v4 []net.IP
+	for _, ip := range ips {
+		if ip.To4() != nil {
+			v4 = append(v4, ip)
+		} else {
+			v6 = append(v6, ip)
+		}
+	}
+	out := make([]net.IP, 0, len(ips))
+	for i := 0; i < len(v6) || i < len(v4); i++ {
+		if i < len(v6) {
+			out = append(out, v6[i])
+		}
+		if i < len(v4) {
+			out = append(out, v4[i])
+		}
+	}
+	return out
+}
+
 // DialEgressContext dials network/address while enforcing egress SSRF policies
-// and pinning the validated IP address to prevent DNS rebinding.
+// and pinning the validated IP address to prevent DNS rebinding. When multiple
+// IPs are returned (e.g. dual-stack IPv6+IPv4), it uses Happy Eyeballs parallel
+// racing so an unreachable address family never stalls SSH/RDP startup.
 func DialEgressContext(ctx context.Context, base *net.Dialer, network, address string) (net.Conn, error) {
 	if base == nil {
 		base = &net.Dialer{}
@@ -183,13 +210,95 @@ func DialEgressContext(ctx context.Context, base *net.Dialer, network, address s
 	if len(ips) == 0 {
 		return base.DialContext(ctx, network, address)
 	}
+	if len(ips) == 1 {
+		return base.DialContext(ctx, network, net.JoinHostPort(ips[0].String(), port))
+	}
+
+	ordered := interleaveIPFamilies(ips)
+	stagger := base.FallbackDelay
+	if stagger <= 0 {
+		stagger = 100 * time.Millisecond
+	}
+
+	dialCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	type dialOutcome struct {
+		conn net.Conn
+		err  error
+	}
+	results := make(chan dialOutcome, len(ordered))
+	started := 0
+
+	startAttempt := func(ip net.IP) {
+		started++
+		target := net.JoinHostPort(ip.String(), port)
+		go func() {
+			conn, dialErr := base.DialContext(dialCtx, network, target)
+			select {
+			case results <- dialOutcome{conn: conn, err: dialErr}:
+			case <-dialCtx.Done():
+				if conn != nil {
+					_ = conn.Close()
+				}
+			}
+		}()
+	}
+
+	startAttempt(ordered[0])
+	completed := 0
 	var lastErr error
-	for _, ip := range ips {
-		conn, dialErr := base.DialContext(ctx, network, net.JoinHostPort(ip.String(), port))
-		if dialErr == nil {
-			return conn, nil
+	timer := time.NewTimer(stagger)
+	defer timer.Stop()
+
+	for completed < len(ordered) {
+		if started < len(ordered) {
+			select {
+			case res := <-results:
+				completed++
+				if res.err == nil && res.conn != nil {
+					cancel()
+					return res.conn, nil
+				}
+				if res.err != nil {
+					lastErr = res.err
+				}
+				// Previous attempt failed fast; launch next candidate immediately.
+				if started < len(ordered) {
+					if !timer.Stop() {
+						select {
+						case <-timer.C:
+						default:
+						}
+					}
+					startAttempt(ordered[started])
+					if started < len(ordered) {
+						timer.Reset(stagger)
+					}
+				}
+			case <-timer.C:
+				startAttempt(ordered[started])
+				if started < len(ordered) {
+					timer.Reset(stagger)
+				}
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		} else {
+			select {
+			case res := <-results:
+				completed++
+				if res.err == nil && res.conn != nil {
+					cancel()
+					return res.conn, nil
+				}
+				if res.err != nil {
+					lastErr = res.err
+				}
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
 		}
-		lastErr = dialErr
 	}
 	return nil, lastErr
 }
