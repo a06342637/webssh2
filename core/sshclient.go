@@ -319,6 +319,7 @@ func (sclient *SSHClient) InitTerminalContext(ctx context.Context, ws *websocket
 	sshSession.Stderr = wsOutput
 	wsOutput.ws = ws
 	wsOutput.mu = sclient.wsWriteMu
+	sclient.wsOut = wsOutput
 	modes := ssh.TerminalModes{
 		ssh.ECHO:          1,
 		ssh.TTY_OP_ISPEED: 115200,

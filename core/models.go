@@ -5,6 +5,7 @@ import (
 	"log"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/gorilla/websocket"
 	"github.com/pkg/sftp"
@@ -27,20 +28,105 @@ func (wc *WriteCounter) Write(p []byte) (int, error) {
 	return n, nil
 }
 
+const (
+	wsOutputCoalesceWindow = 4 * time.Millisecond
+	wsOutputCoalesceBytes  = 4 << 10
+)
+
 type wsOutput struct {
-	ws *websocket.Conn
-	mu *sync.Mutex
+	ws      *websocket.Conn
+	mu      *sync.Mutex
+	bufMu   sync.Mutex
+	buf     []byte
+	timer   *time.Timer
+	closed  bool
+	lastErr error
 }
 
-func (w *wsOutput) Write(p []byte) (int, error) {
+func (w *wsOutput) writeFrame(data []byte) error {
+	if len(data) == 0 {
+		return nil
+	}
 	if w.mu != nil {
 		w.mu.Lock()
 		defer w.mu.Unlock()
 	}
 	// SSH is a byte stream. Binary WebSocket frames avoid UTF-8 validation,
 	// preserve multibyte characters split across reads and reduce output copies.
-	err := w.ws.WriteMessage(websocket.BinaryMessage, p)
-	return len(p), err
+	return w.ws.WriteMessage(websocket.BinaryMessage, data)
+}
+
+func (w *wsOutput) Flush() error {
+	w.bufMu.Lock()
+	if w.timer != nil {
+		w.timer.Stop()
+		w.timer = nil
+	}
+	if len(w.buf) == 0 {
+		err := w.lastErr
+		w.bufMu.Unlock()
+		return err
+	}
+	chunk := make([]byte, len(w.buf))
+	copy(chunk, w.buf)
+	w.buf = w.buf[:0]
+	w.bufMu.Unlock()
+
+	err := w.writeFrame(chunk)
+	if err != nil {
+		w.bufMu.Lock()
+		w.lastErr = err
+		w.bufMu.Unlock()
+	}
+	return err
+}
+
+func (w *wsOutput) Close() {
+	w.bufMu.Lock()
+	w.closed = true
+	w.bufMu.Unlock()
+	_ = w.Flush()
+}
+
+func (w *wsOutput) Write(p []byte) (int, error) {
+	if len(p) == 0 {
+		return 0, nil
+	}
+	w.bufMu.Lock()
+	if w.lastErr != nil {
+		err := w.lastErr
+		w.bufMu.Unlock()
+		return 0, err
+	}
+	if w.closed {
+		w.bufMu.Unlock()
+		return 0, io.ErrClosedPipe
+	}
+	w.buf = append(w.buf, p...)
+	if len(w.buf) >= wsOutputCoalesceBytes {
+		if w.timer != nil {
+			w.timer.Stop()
+			w.timer = nil
+		}
+		chunk := make([]byte, len(w.buf))
+		copy(chunk, w.buf)
+		w.buf = w.buf[:0]
+		w.bufMu.Unlock()
+		if err := w.writeFrame(chunk); err != nil {
+			w.bufMu.Lock()
+			w.lastErr = err
+			w.bufMu.Unlock()
+			return 0, err
+		}
+		return len(p), nil
+	}
+	if w.timer == nil {
+		w.timer = time.AfterFunc(wsOutputCoalesceWindow, func() {
+			_ = w.Flush()
+		})
+	}
+	w.bufMu.Unlock()
+	return len(p), nil
 }
 
 type SSHClient struct {
@@ -63,6 +149,7 @@ type SSHClient struct {
 	StdinPipe          io.WriteCloser
 	Session            *ssh.Session
 	wsWriteMu          *sync.Mutex
+	wsOut              *wsOutput
 	closeOnce          *sync.Once
 }
 
@@ -84,6 +171,9 @@ func (sclient *SSHClient) Close() {
 				log.Println("SSHClient Close recover from panic: ", err)
 			}
 		}()
+		if sclient.wsOut != nil {
+			sclient.wsOut.Close()
+		}
 		if sclient.Client != nil {
 			_ = sclient.Client.Close()
 		}

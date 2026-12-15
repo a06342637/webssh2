@@ -529,11 +529,84 @@ function syncTermSize(session, force) {
 
 function scheduleTermSizeSync(session, delay) {
     if (!session) return;
+    if (!session._visualFitFrame && typeof requestAnimationFrame === 'function' && document.visibilityState !== 'hidden') {
+        session._visualFitFrame = requestAnimationFrame(function () {
+            session._visualFitFrame = 0;
+            if (session.term && session.fitAddon) {
+                try { session.fitAddon.fit(); } catch (e) { }
+            }
+        });
+    }
     if (session._sizeSyncTimer) clearTimeout(session._sizeSyncTimer);
     session._sizeSyncTimer = setTimeout(function () {
         session._sizeSyncTimer = null;
         syncTermSize(session);
     }, typeof delay === 'number' ? delay : 60);
+}
+
+var TERM_WRITE_FLUSH_BYTES = 65536;
+
+function flushTermWriteQueue(session) {
+    if (!session) return;
+    if (session._writeFrame) {
+        if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(session._writeFrame);
+        session._writeFrame = 0;
+    }
+    var queue = session._writeQueue;
+    if (!queue || !queue.length) return;
+    session._writeQueue = [];
+    session._writeQueueBytes = 0;
+    if (!session.term) return;
+    if (queue.length === 1) {
+        session.term.write(queue[0]);
+        return;
+    }
+    var allBinary = true;
+    var totalBytes = 0;
+    for (var i = 0; i < queue.length; i++) {
+        if (queue[i] instanceof Uint8Array) {
+            totalBytes += queue[i].byteLength;
+        } else {
+            allBinary = false;
+            break;
+        }
+    }
+    if (allBinary) {
+        var merged = new Uint8Array(totalBytes);
+        var offset = 0;
+        for (var j = 0; j < queue.length; j++) {
+            merged.set(queue[j], offset);
+            offset += queue[j].byteLength;
+        }
+        session.term.write(merged);
+        return;
+    }
+    for (var k = 0; k < queue.length; k++) {
+        session.term.write(queue[k]);
+    }
+}
+
+function enqueueTermWrite(session, chunk) {
+    if (!session || !session.term || !chunk) return;
+    if (typeof requestAnimationFrame !== 'function' || document.visibilityState === 'hidden') {
+        flushTermWriteQueue(session);
+        session.term.write(chunk);
+        return;
+    }
+    if (!session._writeQueue) session._writeQueue = [];
+    session._writeQueue.push(chunk);
+    var size = (chunk instanceof Uint8Array) ? chunk.byteLength : chunk.length;
+    session._writeQueueBytes = (session._writeQueueBytes || 0) + size;
+    if (session._writeQueueBytes >= TERM_WRITE_FLUSH_BYTES) {
+        flushTermWriteQueue(session);
+        return;
+    }
+    if (!session._writeFrame) {
+        session._writeFrame = requestAnimationFrame(function () {
+            session._writeFrame = 0;
+            flushTermWriteQueue(session);
+        });
+    }
 }
 
 // ==================== Multi-Tab Session Management ====================
@@ -1388,13 +1461,14 @@ function connectSession(session) {
                 }
                 markConnected();
             }
-            session.term.write(terminalData);
+            enqueueTermWrite(session, terminalData);
         };
 
         // Wait for close before showing an error so a temporarily unavailable
         // direct endpoint can fall back to the page's same-origin WebSocket.
         ws.onerror = function () {};
         ws.onclose = function () {
+            flushTermWriteQueue(session);
             if (transportTimer) { clearTimeout(transportTimer); transportTimer = null; }
             if (!isCurrentConnection() || session.ws !== ws) return;
             if (session.heartbeat) { clearInterval(session.heartbeat); session.heartbeat = null; }

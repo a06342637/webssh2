@@ -3,6 +3,7 @@ package core
 import (
 	"context"
 	"fmt"
+	"log"
 	"net"
 	"os"
 	"strconv"
@@ -154,9 +155,11 @@ func ValidateEgressTarget(ctx context.Context, host string) ([]net.IP, error) {
 	for _, ip := range ips {
 		ipExplicitlyAllowed := hostExplicitlyAllowed || allowlist.allowsIP(ip)
 		if !allowlist.empty() && !ipExplicitlyAllowed {
+			log.Printf("[SECURITY][egress_blocked] host=%s ip=%s reason=not_in_allowlist", host, ip)
 			return nil, fmt.Errorf("target host %s (%s) is not in WEBSSH_ALLOWED_TARGETS", host, ip)
 		}
 		if blockPrivate && !ipExplicitlyAllowed && egressIPBlocked(ip) {
+			log.Printf("[SECURITY][egress_blocked] host=%s ip=%s reason=private_or_internal", host, ip)
 			return nil, fmt.Errorf("target host resolves to blocked private/internal address %s", ip)
 		}
 	}

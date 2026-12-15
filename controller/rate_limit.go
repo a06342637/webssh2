@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"log"
 	"net"
 	"net/http"
 	"os"
@@ -148,6 +149,7 @@ func allowAuthAttempt(c *gin.Context, kind string, limit int, window time.Durati
 	entry.Count++
 	authRateLimiter.Entries[key] = entry
 	if entry.Count > limit {
+		log.Printf("[SECURITY][rate_limit] kind=%s ip=%s count=%d limit=%d", kind, requestIP(c), entry.Count, limit)
 		c.Header("Retry-After", strconv.Itoa(int(time.Until(entry.Started.Add(window)).Seconds())+1))
 		c.JSON(http.StatusTooManyRequests, gin.H{"ok": false, "msg": "请求过于频繁，请稍后再试"})
 		return false
