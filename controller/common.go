@@ -89,8 +89,10 @@ func requestExternalScheme(r *http.Request) string {
 	if r.TLS != nil {
 		return "https"
 	}
-	if forwarded := strings.ToLower(strings.TrimSpace(strings.Split(r.Header.Get("X-Forwarded-Proto"), ",")[0])); forwarded == "http" || forwarded == "https" {
-		return forwarded
+	if trustedProxyIP(parseRequestIP(r.RemoteAddr)) {
+		if forwarded := strings.ToLower(strings.TrimSpace(strings.Split(r.Header.Get("X-Forwarded-Proto"), ",")[0])); forwarded == "http" || forwarded == "https" {
+			return forwarded
+		}
 	}
 	if r.URL != nil && (r.URL.Scheme == "http" || r.URL.Scheme == "https") {
 		return r.URL.Scheme

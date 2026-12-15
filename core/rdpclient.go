@@ -100,7 +100,7 @@ func (d *RDPDialer) Dial(ctx context.Context, host string, port int) (net.Conn, 
 
 	if !d.Relay.Enabled() {
 		dialer := &net.Dialer{Timeout: rdpDialTimeout, KeepAlive: 30 * time.Second, FallbackDelay: 100 * time.Millisecond}
-		conn, err := dialer.DialContext(ctx, "tcp", addr)
+		conn, err := DialEgressContext(ctx, dialer, "tcp", addr)
 		if err != nil {
 			return nil, noop, fmt.Errorf("连接 %s 失败: %w", addr, err)
 		}
@@ -134,7 +134,12 @@ func (d *RDPDialer) dialViaSocks5(ctx context.Context, addr string) (dialResult,
 		auth = &proxy.Auth{User: relay.Username, Password: relay.Password}
 	}
 	base := &net.Dialer{Timeout: rdpDialTimeout, KeepAlive: 30 * time.Second}
-	dialer, err := proxy.SOCKS5("tcp", proxyAddr, auth, base)
+	if host, _, err := net.SplitHostPort(addr); err == nil {
+		if _, err := ValidateEgressTarget(ctx, host); err != nil {
+			return dialResult{}, fmt.Errorf("目标地址被安全策略拒绝: %w", err)
+		}
+	}
+	dialer, err := proxy.SOCKS5("tcp", proxyAddr, auth, egressContextDialer{base: base})
 	if err != nil {
 		return dialResult{}, fmt.Errorf("创建 SOCKS5 中转失败: %w", err)
 	}

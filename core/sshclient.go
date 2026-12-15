@@ -222,7 +222,10 @@ func (sclient *SSHClient) GenerateClientContext(ctx context.Context) error {
 		if sclient.ProxyUser != "" {
 			proxyAuth = &proxy.Auth{User: sclient.ProxyUser, Password: sclient.ProxyPass}
 		}
-		dialer, err := proxy.SOCKS5("tcp", proxyAddr, proxyAuth, networkDialer)
+		if _, err := ValidateEgressTarget(ctx, sclient.Hostname); err != nil {
+			return fmt.Errorf("blocked target host: %w", err)
+		}
+		dialer, err := proxy.SOCKS5("tcp", proxyAddr, proxyAuth, egressContextDialer{base: networkDialer})
 		if err != nil {
 			return fmt.Errorf("failed to create socks5 proxy: %v", err)
 		}
@@ -244,7 +247,7 @@ func (sclient *SSHClient) GenerateClientContext(ctx context.Context) error {
 		return nil
 	}
 
-	conn, err := networkDialer.DialContext(ctx, "tcp", addr)
+	conn, err := DialEgressContext(ctx, networkDialer, "tcp", addr)
 	if err != nil {
 		return fmt.Errorf("failed to connect: %v", err)
 	}

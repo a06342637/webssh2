@@ -12,6 +12,7 @@ import (
 
 func TestWebsocketOriginAllowed(t *testing.T) {
 	t.Setenv("WEBSSH_ALLOWED_ORIGINS", "https://allowed.example, http://dev.example:8080/")
+	t.Setenv("WEBSSH_TRUSTED_PROXIES", "192.0.2.1")
 	tests := []struct {
 		name   string
 		host   string
@@ -149,6 +150,7 @@ func TestStateChangingOriginAllowed(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
+			t.Setenv("WEBSSH_TRUSTED_PROXIES", "192.0.2.1")
 			req := httptest.NewRequest(http.MethodPost, "http://webssh.example/api/admin/update", nil)
 			req.Host = "webssh.example"
 			if test.origin != "" {
