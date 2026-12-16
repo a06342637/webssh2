@@ -8,6 +8,7 @@
     <title>WebSSH Terminal</title>
     <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🖥️</text></svg>">
     __TERMINAL_PRECONNECT__
+    <link rel="preload" href="/static/fonts/jetbrains-mono-400.woff2" as="font" type="font/woff2" crossorigin>
     <link rel="stylesheet" href="/static/vendor/xterm/xterm.min.css?v=5.3.0">
     <link rel="stylesheet" href="/static/css/style.css?v=__APP_VERSION__">
     <style>
@@ -367,6 +368,7 @@
                             <div class="btn-ripple"></div>
                             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" class="btn-arrow"><path d="M5 12h14M12 5l7 7-7 7"/></svg>
                         </button>
+                        <div class="login-diag-panel" id="loginDiagnosisPanel" hidden role="alert" aria-live="polite"></div>
                         <div class="card-footer">
                             <div class="status-indicator" id="statusIndicator"><span class="status-dot"></span><span class="status-text">就绪</span></div>
                         </div>
@@ -481,6 +483,7 @@
         <div class="term-main">
             <!-- RDP 沉浸模式下顶部栏自动隐藏，这条细提示是它的落点 -->
             <div class="rdp-bar-hotzone" id="rdpBarHotzone"></div>
+            <div class="term-conn-banner" id="termConnBanner" hidden role="status" aria-live="polite"></div>
             <div class="term-body" id="terminalContainer"></div>
             <!-- Command Input Bar -->
             <div class="cmd-bar">

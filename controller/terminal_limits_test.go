@@ -2,6 +2,7 @@ package controller
 
 import (
 	"encoding/json"
+	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -73,7 +74,7 @@ func TestTerminalLimitIsReportedOverWebSocket(t *testing.T) {
 	router.GET("/term", func(c *gin.Context) { TermWs(c, time.Minute) })
 	server := httptest.NewServer(router)
 	defer server.Close()
-	conn, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(server.URL, "http")+"/term", nil)
+	conn, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(server.URL, "http")+"/term", http.Header{"Origin": {server.URL}})
 	if err != nil {
 		t.Fatal("limit must be reported in a readable WebSocket frame:", err)
 	}
@@ -101,6 +102,7 @@ func TestTerminalLimitIsReportedOverWebSocket(t *testing.T) {
 func TestTwelveLiveTerminalsConnectAndReleaseSlots(t *testing.T) {
 	t.Setenv("WEBSSH_MAX_TERMINALS", "64")
 	t.Setenv("WEBSSH_MAX_TERMINALS_PER_CLIENT", "32")
+	t.Setenv("WEBSSH_MAX_TUNNELS_PER_IP", "32")
 	terminalSlots.Lock()
 	initial := terminalSlots.Total
 	terminalSlots.Unlock()
@@ -121,6 +123,9 @@ func TestTwelveLiveTerminalsConnectAndReleaseSlots(t *testing.T) {
 			var control struct{ Type string }
 			if err := json.Unmarshal(message[len(terminalControlPrefix):], &control); err != nil {
 				t.Fatal(err)
+			}
+			if control.Type == "connection-stage" {
+				continue
 			}
 			if control.Type == "connection-ready" {
 				break

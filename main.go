@@ -227,6 +227,13 @@ func main() {
 		c.JSON(http.StatusOK, runtimeConfig())
 	})
 	gatewayAuth := controller.GatewayAuth()
+	requireGatewayAuth := func(c *gin.Context) {
+		if !gatewayAuth(c) {
+			c.Abort()
+			return
+		}
+		c.Next()
+	}
 
 	api := server.Group("/api")
 	api.Use(noStoreResponses())
@@ -312,179 +319,43 @@ func main() {
 		}
 		controller.SysInfoNetWs(c)
 	})
-	file := server.Group("/file")
-	file.Use(controller.SameOriginOnly())
+	file := server.Group("/file", controller.SameOriginOnly(), requireGatewayAuth)
 	{
-		file.POST("/list", func(c *gin.Context) {
-			if !gatewayAuth(c) {
-				return
+		fileJSON := func(handler func(*gin.Context) *controller.ResponseBody, noStore bool) gin.HandlerFunc {
+			return func(c *gin.Context) {
+				if noStore {
+					c.Header("Cache-Control", "no-store")
+				}
+				responseBody := handler(c)
+				if !c.IsAborted() {
+					c.JSON(controller.ResponseHTTPStatus(responseBody), responseBody)
+				}
 			}
-			responseBody := controller.FileList(c)
-			if !c.IsAborted() {
-				c.JSON(controller.ResponseHTTPStatus(responseBody), responseBody)
-			}
-		})
-		file.POST("/session/close", func(c *gin.Context) {
-			if !gatewayAuth(c) {
-				return
-			}
-			responseBody := controller.CloseSFTPSession(c)
-			if !c.IsAborted() {
-				c.JSON(controller.ResponseHTTPStatus(responseBody), responseBody)
-			}
-		})
-		file.POST("/download", func(c *gin.Context) {
-			if !gatewayAuth(c) {
-				return
-			}
-			controller.DownloadFile(c)
-		})
-		file.POST("/preview", func(c *gin.Context) {
-			if !gatewayAuth(c) {
-				return
-			}
-			controller.PreviewFile(c)
-		})
-		file.POST("/preview/authorize", func(c *gin.Context) {
-			if !gatewayAuth(c) {
-				return
-			}
-			responseBody := controller.AuthorizeFilePreview(c)
-			if !c.IsAborted() {
-				c.JSON(controller.ResponseHTTPStatus(responseBody), responseBody)
-			}
-		})
-		file.POST("/preview/revoke", func(c *gin.Context) {
-			if !gatewayAuth(c) {
-				return
-			}
-			responseBody := controller.RevokeFilePreview(c)
-			if !c.IsAborted() {
-				c.JSON(controller.ResponseHTTPStatus(responseBody), responseBody)
-			}
-		})
-		file.GET("/preview/stream", func(c *gin.Context) {
-			if !gatewayAuth(c) {
-				return
-			}
-			controller.PreviewFileStream(c)
-		})
-		file.POST("/archive/prepare", func(c *gin.Context) {
-			if !gatewayAuth(c) {
-				return
-			}
-			controller.PrepareDirectoryArchive(c)
-		})
-		file.POST("/archive/status", func(c *gin.Context) {
-			if !gatewayAuth(c) {
-				return
-			}
-			controller.DirectoryArchiveStatus(c)
-		})
-		file.POST("/archive/cancel", func(c *gin.Context) {
-			if !gatewayAuth(c) {
-				return
-			}
-			controller.CancelDirectoryArchive(c)
-		})
-		file.POST("/archive/download", func(c *gin.Context) {
-			if !gatewayAuth(c) {
-				return
-			}
-			controller.DownloadPreparedDirectoryArchive(c)
-		})
-		file.POST("/edit/open", func(c *gin.Context) {
-			if !gatewayAuth(c) {
-				return
-			}
-			c.Header("Cache-Control", "no-store")
-			responseBody := controller.OpenFileForEdit(c)
-			if !c.IsAborted() {
-				c.JSON(controller.ResponseHTTPStatus(responseBody), responseBody)
-			}
-		})
-		file.POST("/edit/save", func(c *gin.Context) {
-			if !gatewayAuth(c) {
-				return
-			}
-			c.Header("Cache-Control", "no-store")
-			responseBody := controller.SaveEditedFile(c)
-			if !c.IsAborted() {
-				c.JSON(controller.ResponseHTTPStatus(responseBody), responseBody)
-			}
-		})
-		file.POST("/delete", func(c *gin.Context) {
-			if !gatewayAuth(c) {
-				return
-			}
-			c.Header("Cache-Control", "no-store")
-			responseBody := controller.DeleteFile(c)
-			if !c.IsAborted() {
-				c.JSON(controller.ResponseHTTPStatus(responseBody), responseBody)
-			}
-		})
-		file.POST("/rename", func(c *gin.Context) {
-			if !gatewayAuth(c) {
-				return
-			}
-			c.Header("Cache-Control", "no-store")
-			responseBody := controller.RenameFile(c)
-			if !c.IsAborted() {
-				c.JSON(controller.ResponseHTTPStatus(responseBody), responseBody)
-			}
-		})
-		file.POST("/upload", func(c *gin.Context) {
-			if !gatewayAuth(c) {
-				return
-			}
-			responseBody := controller.UploadFile(c)
-			if !c.IsAborted() {
-				c.JSON(controller.ResponseHTTPStatus(responseBody), responseBody)
-			}
-		})
-		file.POST("/upload/resume", func(c *gin.Context) {
-			if !gatewayAuth(c) {
-				return
-			}
-			c.Header("Cache-Control", "no-store")
-			responseBody := controller.ResumeUpload(c)
-			if !c.IsAborted() {
-				c.JSON(controller.ResponseHTTPStatus(responseBody), responseBody)
-			}
-		})
-		file.POST("/mkdir", func(c *gin.Context) {
-			if !gatewayAuth(c) {
-				return
-			}
-			responseBody := controller.CreateFolder(c)
-			if !c.IsAborted() {
-				c.JSON(controller.ResponseHTTPStatus(responseBody), responseBody)
-			}
-		})
-		file.POST("/rmdir", func(c *gin.Context) {
-			if !gatewayAuth(c) {
-				return
-			}
-			responseBody := controller.DeleteFolder(c)
-			if !c.IsAborted() {
-				c.JSON(controller.ResponseHTTPStatus(responseBody), responseBody)
-			}
-		})
-		file.POST("/remote", func(c *gin.Context) {
-			if !gatewayAuth(c) {
-				return
-			}
-			responseBody := controller.RemoteDownloadFile(c)
-			if !c.IsAborted() {
-				c.JSON(controller.ResponseHTTPStatus(responseBody), responseBody)
-			}
-		})
-		file.GET("/progress", func(c *gin.Context) {
-			if !gatewayAuth(c) {
-				return
-			}
-			controller.UploadProgressWs(c)
-		})
+		}
+		fileRaw := func(handler func(*gin.Context) *controller.ResponseBody) gin.HandlerFunc {
+			return func(c *gin.Context) { _ = handler(c) }
+		}
+		file.POST("/list", fileJSON(controller.FileList, false))
+		file.POST("/session/close", fileJSON(controller.CloseSFTPSession, false))
+		file.POST("/download", fileRaw(controller.DownloadFile))
+		file.POST("/preview", fileRaw(controller.PreviewFile))
+		file.POST("/preview/authorize", fileJSON(controller.AuthorizeFilePreview, false))
+		file.POST("/preview/revoke", fileJSON(controller.RevokeFilePreview, false))
+		file.GET("/preview/stream", controller.PreviewFileStream)
+		file.POST("/archive/prepare", controller.PrepareDirectoryArchive)
+		file.POST("/archive/status", controller.DirectoryArchiveStatus)
+		file.POST("/archive/cancel", controller.CancelDirectoryArchive)
+		file.POST("/archive/download", controller.DownloadPreparedDirectoryArchive)
+		file.POST("/edit/open", fileJSON(controller.OpenFileForEdit, true))
+		file.POST("/edit/save", fileJSON(controller.SaveEditedFile, true))
+		file.POST("/delete", fileJSON(controller.DeleteFile, true))
+		file.POST("/rename", fileJSON(controller.RenameFile, true))
+		file.POST("/upload", fileJSON(controller.UploadFile, false))
+		file.POST("/upload/resume", fileJSON(controller.ResumeUpload, true))
+		file.POST("/mkdir", fileJSON(controller.CreateFolder, false))
+		file.POST("/rmdir", fileJSON(controller.DeleteFolder, false))
+		file.POST("/remote", fileJSON(controller.RemoteDownloadFile, false))
+		file.GET("/progress", fileRaw(controller.UploadProgressWs))
 	}
 
 	staticFS, _ := fs.Sub(f, "public/static")
@@ -567,16 +438,20 @@ func compressionMiddleware() gin.HandlerFunc {
 	// extra streaming layer, which can turn interrupted downloads into empty or
 	// corrupt files. Keep normal pages/API responses compressed, but pass the
 	// attachment response through unchanged.
-	return gzip.Gzip(gzip.DefaultCompression, gzip.WithExcludedPaths([]string{"/file/download", "/file/archive/download", "/file/preview", "/file/preview/stream"}))
+	return gzip.Gzip(
+		gzip.DefaultCompression,
+		gzip.WithExcludedPaths([]string{"/file/download", "/file/archive/download", "/file/preview", "/file/preview/stream"}),
+		gzip.WithExcludedExtensions([]string{".woff2", ".png", ".jpg", ".jpeg", ".gif", ".webp"}),
+	)
 }
 
 func securityHeaders() gin.HandlerFunc {
 	return func(c *gin.Context) {
 		c.Header("X-Content-Type-Options", "nosniff")
-		c.Header("X-Frame-Options", "SAMEORIGIN")
+		c.Header("X-Frame-Options", "DENY")
 		c.Header("Referrer-Policy", "no-referrer")
 		c.Header("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
-		c.Header("Content-Security-Policy", "default-src 'self'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' ws: wss:; object-src 'none'; base-uri 'self'; frame-ancestors 'self'")
+		c.Header("Content-Security-Policy", "default-src 'self'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; media-src 'self' blob:; connect-src 'self' ws: wss:; form-action 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'")
 		if c.Request.TLS != nil {
 			c.Header("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
 		}

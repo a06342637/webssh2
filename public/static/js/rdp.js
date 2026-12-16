@@ -98,8 +98,8 @@ function rdpRelayConfig() {
             host: saved.host || '',
             port: saved.port || 1080,
             username: saved.username || '',
-            password: saved.password || '',
-            privateKey: saved.privateKey || '',
+            password: '',
+            privateKey: (saved.password || saved.privateKey || saved.passphrase) ? (safeStorageSet(RDP_RELAY_KEY, JSON.stringify({ kind: saved.kind || 'none', host: saved.host || '', port: saved.port || 1080, username: saved.username || '', remember: !!saved.remember })), '') : '',
             remember: !!saved.remember
         };
     } catch (e) {
@@ -280,7 +280,7 @@ function saveRdpSettings() {
     };
     rdpPendingRelay = relay;
     if (remember) {
-        safeStorageSet(RDP_RELAY_KEY, JSON.stringify(relay));
+        safeStorageSet(RDP_RELAY_KEY, JSON.stringify({ kind: relay.kind, host: relay.host, port: relay.port, username: relay.username, remember: true }));
     } else {
         safeStorageRemove(RDP_RELAY_KEY);
     }

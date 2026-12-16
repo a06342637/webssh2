@@ -180,3 +180,47 @@ func AllowTerminalConnectAttempt(c *gin.Context) bool {
 	c.Abort()
 	return false
 }
+
+// activeTunnelQuota enforces a unified per-IP and global cap on concurrent
+// long-lived WebSocket/SSH/RDP tunnels to prevent FD and memory exhaustion.
+var activeTunnelQuota = struct {
+	sync.Mutex
+	Total   int
+	Clients map[string]int
+}{Clients: make(map[string]int)}
+
+func maxActiveTunnelsPerIP() int { return envPositiveInt("WEBSSH_MAX_TUNNELS_PER_IP", 10) }
+func maxActiveTunnelsGlobal() int { return envPositiveInt("WEBSSH_MAX_TUNNELS_GLOBAL", 128) }
+
+func AcquireActiveTunnelSlot(clientIP string) (func(), bool) {
+	if runtimeShuttingDown.Load() {
+		return nil, false
+	}
+	perIP := maxActiveTunnelsPerIP()
+	global := maxActiveTunnelsGlobal()
+
+	activeTunnelQuota.Lock()
+	if activeTunnelQuota.Total >= global || activeTunnelQuota.Clients[clientIP] >= perIP {
+		curClient := activeTunnelQuota.Clients[clientIP]
+		curTotal := activeTunnelQuota.Total
+		activeTunnelQuota.Unlock()
+		log.Printf("[SECURITY][tunnel_quota_exceeded] ip=%s ip_active=%d ip_limit=%d total=%d global_limit=%d", clientIP, curClient, perIP, curTotal, global)
+		return nil, false
+	}
+	activeTunnelQuota.Total++
+	activeTunnelQuota.Clients[clientIP]++
+	activeTunnelQuota.Unlock()
+
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			activeTunnelQuota.Lock()
+			activeTunnelQuota.Total--
+			activeTunnelQuota.Clients[clientIP]--
+			if activeTunnelQuota.Clients[clientIP] <= 0 {
+				delete(activeTunnelQuota.Clients, clientIP)
+			}
+			activeTunnelQuota.Unlock()
+		})
+	}, true
+}

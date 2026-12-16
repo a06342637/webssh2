@@ -109,14 +109,14 @@ function flushPromises() {
     return new Promise((resolve) => setImmediate(resolve));
 }
 
-test('Docker deployment defaults to a publicly reachable bind address', () => {
-    assert.match(composeSource, /\$\{BIND_ADDRESS:-0\.0\.0\.0\}:\$\{PORT:-8008\}/);
+test('Docker deployment defaults to loopback bind address for reverse-proxy HTTPS hardening', () => {
+    assert.match(composeSource, /\$\{BIND_ADDRESS:-127\.0\.0\.1\}:\$\{PORT:-8008\}/);
     assert.match(setupSource, /\[回车\]=监听所有网卡/);
     assert.match(setupSource, /else\s+\n?\s*BIND_ADDRESS=0\.0\.0\.0/);
 });
 
-test('guest SSH and SFTP access is the deployment default but remains configurable', () => {
-    assert.match(composeSource, /WEBSSH_REQUIRE_ACCOUNT=\$\{WEBSSH_REQUIRE_ACCOUNT:-false\}/);
+test('account-required SSH and SFTP access is the hardened deployment default and remains configurable', () => {
+    assert.match(composeSource, /WEBSSH_REQUIRE_ACCOUNT=\$\{WEBSSH_REQUIRE_ACCOUNT:-true\}/);
     assert.match(setupSource, /是否禁止游客直接连接 SSH\/SFTP/);
     assert.match(setupSource, /WEBSSH_REQUIRE_ACCOUNT=%s/);
     assert.match(appSource, /var requireGatewayAccount = false;/);
@@ -527,13 +527,13 @@ test('terminal close marks the session offline and cancels dependent work', () =
 test('terminal admission errors stay visible without success or fallback reconnects', () => {
     const sockets = [], notices = [], output = [];
     const session = { hostname: 'server', term: { cols: 80, rows: 24, onData: () => ({dispose() {}}), write: data => output.push(data) } };
-    const sandbox = loadFunctions(['connectSession', 'parseTerminalControlMessage', 'showSshDisconnected', 'clearTerminalInputQueue'], {
+    const sandbox = loadFunctions(['connectSession', 'parseTerminalControlMessage', 'showSshDisconnected', 'clearTerminalInputQueue', 'clearTermWriteQueue', 'flushTermWriteQueue', 'diagnoseClientConnectionError'], {
         sessions: [session], activeIdx: 0, TERMINAL_CONTROL_PREFIX: '__WEBSSH_CONTROL__:',
         WebSocket: function () { this.readyState = 0; sockets.push(this); },
         buildTerminalWebSocketURL: (cols, rows, fallback) => fallback ? 'ws://fallback/term' : 'ws://direct/term',
         stopTopbarMetricsPolling() {}, stopServerInfoNetStream() {}, cancelSessionSftpRequests() {},
         handleRemoteEditorsSessionDisconnected() {}, addEventListener() {},
-        renderTabs() {},
+        renderTabs() {}, renderTermConnBanner() {}, showLoginDiagnosis() {}, hideLoginDiagnosis() {}, cancelSessionAutoReconnect() {},
         setTimeout: () => 1, clearTimeout() {},
         showToast: (message, kind) => notices.push({message, kind}),
     });
@@ -944,6 +944,7 @@ test('SFTP folders are confirmed as temporary tar.gz archives before downloading
 
 test('SFTP file rows place rename after edit and before download/delete', () => {
     const source = extractFunction('renderSftpRow');
+    const actionSource = extractFunction('handleSftpRowAction');
     const previewIndex = source.indexOf("var preview =");
     const editIndex = source.indexOf("var edit =");
     const renameIndex = source.indexOf("var rename =");
@@ -951,12 +952,12 @@ test('SFTP file rows place rename after edit and before download/delete', () => 
     const deleteIndex = source.indexOf("var del =");
     assert.ok(previewIndex >= 0 && editIndex > previewIndex && renameIndex > editIndex && downloadIndex > renameIndex && deleteIndex > downloadIndex);
     assert.match(source, /f\.Previewable/);
-    assert.match(source, /openRemotePreview/);
-    assert.match(source, /requestSftpRename/);
-    assert.match(source, /requestSftpDelete/);
-    assert.match(source, /event\.stopPropagation\(\)/);
+    assert.match(source, /data-sftp-path=/);
+    assert.match(actionSource, /openRemotePreview/);
+    assert.match(actionSource, /requestSftpRename/);
+    assert.match(actionSource, /requestSftpDelete/);
+    assert.match(actionSource, /event\.stopPropagation\(\)/);
     assert.match(source, /isDir \? '压缩并下载文件夹' : '下载'/);
-    assert.match(source, /isDir \? 'true' : 'false'/);
     assert.match(source, /isDir \? ' directory' : ''/);
 });
 
@@ -2677,13 +2678,16 @@ for (const scenario of [
     });
 }
 
-test('remembering a relay persists it, and disabling it removes both the saved and pending route', () => {
+test('remembering a relay persists non-secret route fields without storing plaintext passwords, and disabling removes both', () => {
     const harness = createRdpRelayHarness();
     harness.element('rdpRelayKind').value = 'ssh';
     harness.element('rdpRelayPass').value = 'remembered-secret';
     harness.element('rdpRememberRelay').checked = true;
     harness.sandbox.saveRdpSettings();
-    assert.equal(JSON.parse(harness.storage.get('relay')).password, 'remembered-secret');
+    const persisted = JSON.parse(harness.storage.get('relay'));
+    assert.equal(persisted.kind, 'ssh');
+    assert.equal(persisted.password, undefined);
+    assert.equal(harness.sandbox.activeRdpRelay().password, 'remembered-secret');
     harness.element('rdpRelayKind').value = 'none';
     harness.element('rdpRememberRelay').checked = false;
     harness.sandbox.saveRdpSettings();

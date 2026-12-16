@@ -803,8 +803,8 @@ test('bookmark rendering escapes hostile notes, hosts and IDs and routes actions
     const itemHtml = harness.sandbox.connBookmarkItemHtml(entry, 1, 3);
     for (const html of [itemHtml, renderBookmarkList(harness)]) {
         assert.doesNotMatch(html, /<script\b|<img\b[^>]*onerror=|<svg\b[^>]*onload=/i);
-        assert.ok(html.includes('root@&lt;img src=x onerror="globalThis.bookmarkXss=1"&gt;'));
-        assert.ok(html.includes('&lt;script&gt;globalThis.bookmarkXss=1&lt;/script&gt; &amp; "note"'));
+        assert.ok(html.includes('root@&lt;img src=x onerror=&quot;globalThis.bookmarkXss=1&quot;&gt;'));
+        assert.ok(html.includes('&lt;script&gt;globalThis.bookmarkXss=1&lt;/script&gt; &amp; &quot;note&quot;'));
         assert.deepEqual(renderedBookmarkIds(html), [entry.id]);
         const encodedId = html.match(/\bdata-bookmark-id="([^"]*)"/)[1];
         assert.doesNotMatch(encodedId, /[<>]/);

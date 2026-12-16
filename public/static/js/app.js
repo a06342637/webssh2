@@ -144,8 +144,20 @@ function getOrCreateTrustScope() {
     safeStorageSet(TRUST_SCOPE_KEY, trustScopeMemory);
     return trustScopeMemory;
 }
-function esc(s) { var d = document.createElement('div'); d.textContent = s; return d.innerHTML; }
-function escAttr(s) { return esc(s).replace(/"/g, '&quot;').replace(/'/g, '&#39;'); }
+function esc(s) {
+    return String(s == null ? '' : s).replace(/[&<>"'`]/g, function (ch) {
+        switch (ch) {
+            case '&': return '&amp;';
+            case '<': return '&lt;';
+            case '>': return '&gt;';
+            case '"': return '&quot;';
+            case "'": return '&#39;';
+            case '`': return '&#96;';
+            default: return ch;
+        }
+    });
+}
+function escAttr(s) { return esc(s); }
 function fmtB(b) { b = parseInt(b) || 0; if (!b) return '0B'; var u = ['B', 'KB', 'MB', 'GB', 'TB'], i = Math.floor(Math.log(b) / Math.log(1024)); return (b / Math.pow(1024, i)).toFixed(i > 1 ? 1 : 0) + u[i]; }
 function pct(u, t) { return Math.round((parseInt(u) || 0) / (parseInt(t) || 1) * 100); }
 function pillCls(v) { return v >= 90 ? 'danger' : v >= 70 ? 'warn' : ''; }
@@ -303,9 +315,9 @@ function saveProxyConfig() {
             port: document.getElementById('proxyPort').value,
             user: document.getElementById('proxyUser').value
         };
-        if (savePasswords) cfg.pass = document.getElementById('proxyPass').value;
+        // Security: never persist proxy passwords in localStorage.
         safeStorageSet(PROXY_KEY, JSON.stringify(cfg));
-        showToast('代理配置已保存', 'success');
+        showToast('代理配置已保存（密码仅保留在当前页面内存中）', 'success');
     } else {
         safeStorageRemove(PROXY_KEY);
     }
@@ -315,10 +327,14 @@ function loadProxyConfig() {
     try {
         var cfg = JSON.parse(safeStorageGet(PROXY_KEY));
         if (cfg) {
+            if (Object.prototype.hasOwnProperty.call(cfg, 'pass')) {
+                delete cfg.pass;
+                safeStorageSet(PROXY_KEY, JSON.stringify(cfg));
+            }
             document.getElementById('proxyHost').value = cfg.host || '';
             document.getElementById('proxyPort').value = cfg.port || '1080';
             document.getElementById('proxyUser').value = cfg.user || '';
-            document.getElementById('proxyPass').value = savePasswords ? (cfg.pass || '') : '';
+            document.getElementById('proxyPass').value = '';
             document.getElementById('enableProxy').checked = true;
             document.getElementById('rememberProxy').checked = true;
         }
@@ -514,6 +530,9 @@ function whenTerminalFontReady(cb) {
     _termFontReady.then(cb, cb);
 }
 
+var TERM_RESIZE_DEBOUNCE_MS = 120;
+var TERM_RESIZE_MIN_INTERVAL_MS = 80;
+
 function syncTermSize(session, force) {
     if (!session || !session.term || !session.fitAddon) return;
     try { session.fitAddon.fit(); } catch (e) { return; }
@@ -523,7 +542,23 @@ function syncTermSize(session, force) {
     if (!ws || ws.readyState !== 1) return;
     var size = rows + ':' + cols;
     if (!force && session._lastSentSize === size) return;
+    var now = Date.now();
+    var elapsed = now - (session._lastResizeSentAt || 0);
+    if (!force && elapsed < TERM_RESIZE_MIN_INTERVAL_MS) {
+        if (!session._sizeThrottleTimer) {
+            session._sizeThrottleTimer = setTimeout(function () {
+                session._sizeThrottleTimer = null;
+                syncTermSize(session, false);
+            }, TERM_RESIZE_MIN_INTERVAL_MS - elapsed);
+        }
+        return;
+    }
+    if (session._sizeThrottleTimer) {
+        clearTimeout(session._sizeThrottleTimer);
+        session._sizeThrottleTimer = null;
+    }
     session._lastSentSize = size;
+    session._lastResizeSentAt = now;
     try { ws.send('resize:' + size); } catch (e) { session._lastSentSize = null; }
 }
 
@@ -541,10 +576,11 @@ function scheduleTermSizeSync(session, delay) {
     session._sizeSyncTimer = setTimeout(function () {
         session._sizeSyncTimer = null;
         syncTermSize(session);
-    }, typeof delay === 'number' ? delay : 60);
+    }, typeof delay === 'number' ? delay : TERM_RESIZE_DEBOUNCE_MS);
 }
 
-var TERM_WRITE_FLUSH_BYTES = 65536;
+var TERM_WRITE_FRAME_BUDGET_BYTES = 65536;
+var TERM_WRITE_MAX_QUEUE_BYTES = 2 * 1024 * 1024;
 
 function clearTermWriteQueue(session) {
     if (!session) return;
@@ -556,8 +592,77 @@ function clearTermWriteQueue(session) {
         if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(session._visualFitFrame);
         session._visualFitFrame = 0;
     }
+    if (session._sizeThrottleTimer) {
+        clearTimeout(session._sizeThrottleTimer);
+        session._sizeThrottleTimer = null;
+    }
     session._writeQueue = [];
     session._writeQueueBytes = 0;
+    session._writeInFlight = false;
+}
+
+function takeTermWriteBatch(session, maxBytes) {
+    var queue = session._writeQueue;
+    if (!queue || !queue.length) return null;
+    var first = queue[0];
+    if (!(first instanceof Uint8Array)) {
+        queue.shift();
+        session._writeQueueBytes = Math.max(0, (session._writeQueueBytes || 0) - first.length);
+        return first;
+    }
+    if (first.byteLength > maxBytes) {
+        var head = first.subarray(0, maxBytes);
+        queue[0] = first.subarray(maxBytes);
+        session._writeQueueBytes = Math.max(0, (session._writeQueueBytes || 0) - head.byteLength);
+        return head;
+    }
+    var parts = [];
+    var collected = 0;
+    while (queue.length && (queue[0] instanceof Uint8Array)) {
+        var next = queue[0];
+        if (collected > 0 && collected + next.byteLength > maxBytes) break;
+        queue.shift();
+        parts.push(next);
+        collected += next.byteLength;
+        if (collected >= maxBytes) break;
+    }
+    session._writeQueueBytes = Math.max(0, (session._writeQueueBytes || 0) - collected);
+    if (parts.length === 1) return parts[0];
+    var merged = new Uint8Array(collected);
+    var offset = 0;
+    for (var i = 0; i < parts.length; i++) {
+        merged.set(parts[i], offset);
+        offset += parts[i].byteLength;
+    }
+    return merged;
+}
+
+function scheduleTermWriteDrain(session) {
+    if (!session || session._writeFrame || session._writeInFlight) return;
+    if (!session._writeQueue || !session._writeQueue.length) return;
+    if (typeof requestAnimationFrame !== 'function' || document.visibilityState === 'hidden') {
+        drainTermWriteFrame(session);
+        return;
+    }
+    session._writeFrame = requestAnimationFrame(function () {
+        session._writeFrame = 0;
+        drainTermWriteFrame(session);
+    });
+}
+
+function drainTermWriteFrame(session) {
+    if (!session || !session.term || session._writeInFlight) return;
+    var batch = takeTermWriteBatch(session, TERM_WRITE_FRAME_BUDGET_BYTES);
+    if (!batch) return;
+    session._writeInFlight = true;
+    var gen = session._connectGeneration || 0;
+    session.term.write(batch, function () {
+        if ((session._connectGeneration || 0) !== gen) return;
+        session._writeInFlight = false;
+        if (session._writeQueue && session._writeQueue.length) {
+            scheduleTermWriteDrain(session);
+        }
+    });
 }
 
 function flushTermWriteQueue(session) {
@@ -570,31 +675,8 @@ function flushTermWriteQueue(session) {
     if (!queue || !queue.length) return;
     session._writeQueue = [];
     session._writeQueueBytes = 0;
+    session._writeInFlight = false;
     if (!session.term) return;
-    if (queue.length === 1) {
-        session.term.write(queue[0]);
-        return;
-    }
-    var allBinary = true;
-    var totalBytes = 0;
-    for (var i = 0; i < queue.length; i++) {
-        if (queue[i] instanceof Uint8Array) {
-            totalBytes += queue[i].byteLength;
-        } else {
-            allBinary = false;
-            break;
-        }
-    }
-    if (allBinary) {
-        var merged = new Uint8Array(totalBytes);
-        var offset = 0;
-        for (var j = 0; j < queue.length; j++) {
-            merged.set(queue[j], offset);
-            offset += queue[j].byteLength;
-        }
-        session.term.write(merged);
-        return;
-    }
     for (var k = 0; k < queue.length; k++) {
         session.term.write(queue[k]);
     }
@@ -602,25 +684,17 @@ function flushTermWriteQueue(session) {
 
 function enqueueTermWrite(session, chunk) {
     if (!session || !session.term || !chunk) return;
-    if (typeof requestAnimationFrame !== 'function' || document.visibilityState === 'hidden') {
-        flushTermWriteQueue(session);
-        session.term.write(chunk);
-        return;
-    }
     if (!session._writeQueue) session._writeQueue = [];
-    session._writeQueue.push(chunk);
     var size = (chunk instanceof Uint8Array) ? chunk.byteLength : chunk.length;
+    session._writeQueue.push(chunk);
     session._writeQueueBytes = (session._writeQueueBytes || 0) + size;
-    if (session._writeQueueBytes >= TERM_WRITE_FLUSH_BYTES) {
-        flushTermWriteQueue(session);
-        return;
+    // Guard against unbounded memory growth during extreme floods (e.g. cat huge binary / yes).
+    while (session._writeQueueBytes > TERM_WRITE_MAX_QUEUE_BYTES && session._writeQueue.length > 1) {
+        var dropped = session._writeQueue.shift();
+        var droppedSize = (dropped instanceof Uint8Array) ? dropped.byteLength : dropped.length;
+        session._writeQueueBytes = Math.max(0, session._writeQueueBytes - droppedSize);
     }
-    if (!session._writeFrame) {
-        session._writeFrame = requestAnimationFrame(function () {
-            session._writeFrame = 0;
-            flushTermWriteQueue(session);
-        });
-    }
+    scheduleTermWriteDrain(session);
 }
 
 // ==================== Multi-Tab Session Management ====================
@@ -759,6 +833,92 @@ function commandLineCount(cmd) {
     return normalized ? normalized.split('\n').length : 0;
 }
 
+var _lazyScriptPromises = Object.create(null);
+
+function loadScriptOnce(src) {
+    if (_lazyScriptPromises[src]) return _lazyScriptPromises[src];
+    if (typeof document === 'undefined' || !document.head) {
+        return Promise.reject(new Error('document unavailable'));
+    }
+    _lazyScriptPromises[src] = new Promise(function (resolve, reject) {
+        var script = document.createElement('script');
+        script.src = src;
+        script.async = true;
+        script.onload = function () { resolve(); };
+        script.onerror = function (err) {
+            delete _lazyScriptPromises[src];
+            reject(err || new Error('failed to load ' + src));
+        };
+        document.head.appendChild(script);
+    });
+    return _lazyScriptPromises[src];
+}
+
+function disposeTerminalRenderer(session) {
+    if (!session || !session._rendererAddon) return;
+    try { session._rendererAddon.dispose(); } catch (e) { }
+    session._rendererAddon = null;
+    session._rendererType = 'dom';
+}
+
+function mountCanvasAddon(session) {
+    if (!session || !session.term || sessions.indexOf(session) === -1) return false;
+    var CanvasCtor = (typeof CanvasAddon !== 'undefined' && CanvasAddon && CanvasAddon.CanvasAddon) ? CanvasAddon.CanvasAddon : null;
+    if (!CanvasCtor) return false;
+    try {
+        var canvasAddon = new CanvasCtor();
+        session.term.loadAddon(canvasAddon);
+        session._rendererAddon = canvasAddon;
+        session._rendererType = 'canvas';
+        return true;
+    } catch (e) {
+        return false;
+    }
+}
+
+function attachCanvasRenderer(session) {
+    if (!session || !session.term || sessions.indexOf(session) === -1) return;
+    if (mountCanvasAddon(session)) return;
+    loadScriptOnce('/static/vendor/xterm/xterm-addon-canvas.min.js?v=0.5.0').then(function () {
+        mountCanvasAddon(session);
+    }).catch(function () { });
+}
+
+function mountWebglAddon(session) {
+    if (!session || !session.term || sessions.indexOf(session) === -1) return false;
+    var WebglCtor = (typeof WebglAddon !== 'undefined' && WebglAddon && WebglAddon.WebglAddon) ? WebglAddon.WebglAddon : null;
+    if (!WebglCtor) return false;
+    try {
+        var webglAddon = new WebglCtor();
+        if (typeof webglAddon.onContextLoss === 'function') {
+            webglAddon.onContextLoss(function () {
+                if (session._rendererAddon === webglAddon) {
+                    disposeTerminalRenderer(session);
+                    attachCanvasRenderer(session);
+                }
+            });
+        }
+        session.term.loadAddon(webglAddon);
+        session._rendererAddon = webglAddon;
+        session._rendererType = 'webgl';
+        return true;
+    } catch (e) {
+        return false;
+    }
+}
+
+function attachTerminalRenderer(session) {
+    if (!session || !session.term) return;
+    if (mountWebglAddon(session)) return;
+    // Lazy-load WebGL renderer only when an SSH terminal is actually created;
+    // keeps initial login page payload lighter by 187 KB.
+    loadScriptOnce('/static/vendor/xterm/xterm-addon-webgl.min.js?v=0.16.0').then(function () {
+        if (!mountWebglAddon(session)) attachCanvasRenderer(session);
+    }).catch(function () {
+        attachCanvasRenderer(session);
+    });
+}
+
 function createSession(hostname, port, username, sshInfo, opts) {
     opts = opts || {};
     var id = Date.now() + '_' + Math.random().toString(36).substr(2, 5);
@@ -831,6 +991,7 @@ function createSession(hostname, port, username, sshInfo, opts) {
     session.resizeObs = new ResizeObserver(function () { scheduleTermSizeSync(session); });
     session.resizeObs.observe(termDiv);
 
+    attachTerminalRenderer(session);
     sessions.push(session);
     setupAutoCopy(session);
     t.attachCustomKeyEventHandler(function (event) { return handleTerminalKey(session, event); });
@@ -843,9 +1004,12 @@ function createSession(hostname, port, username, sshInfo, opts) {
     });
 
     // 字体是 font-display:swap 异步加载的，换上后字符宽度会变，
-    // 但容器尺寸不变、ResizeObserver 不会触发，必须主动重算一次列数。
+    // 但容器尺寸不变、ResizeObserver 不会触发，必须清纹理图集并主动重算一次列数。
     whenTerminalFontReady(function () {
         if (sessions.indexOf(session) === -1) return;
+        if (session.term && typeof session.term.clearTextureAtlas === 'function') {
+            try { session.term.clearTextureAtlas(); } catch (e) { }
+        }
         syncTermSize(session, true);
     });
 
@@ -873,11 +1037,24 @@ function updateClipboardControls(session) {
     }
 }
 
+function saveSessionScrollPosition(session) {
+    if (!session || session.kind === 'rdp' || !session.termDiv) return;
+    var viewport = session.termDiv.querySelector('.xterm-viewport');
+    if (viewport) session._savedScrollTop = viewport.scrollTop;
+}
+
+function restoreSessionScrollPosition(session) {
+    if (!session || session.kind === 'rdp' || !session.termDiv || typeof session._savedScrollTop !== 'number') return;
+    var viewport = session.termDiv.querySelector('.xterm-viewport');
+    if (viewport) viewport.scrollTop = session._savedScrollTop;
+}
+
 function switchTab(idx, userActivated) {
     if (idx < 0 || idx >= sessions.length) return;
     var prevIdx = activeIdx;
     var previousSession = prevIdx >= 0 ? sessions[prevIdx] : null;
     if (previousSession && previousSession !== sessions[idx]) {
+        saveSessionScrollPosition(previousSession);
         cancelSessionSftpBrowsing(previousSession);
         hideSftpPanel();
     }
@@ -908,11 +1085,24 @@ function switchTab(idx, userActivated) {
     }
     document.body.classList.remove('active-rdp');
     if (typeof hideRdpAuthRetryModal === 'function') hideRdpAuthRetryModal(false);
-    setTimeout(function () {
-        syncTermSize(s);
-        if (sessions[activeIdx] !== s || (s.hostKeyMismatch && !s.hostKeyMismatch.dismissed)) return;
-        try { s.term.focus(); } catch (e) { }
-    }, 100);
+    renderTermConnBanner(s);
+    if (typeof requestAnimationFrame === 'function') {
+        requestAnimationFrame(function () {
+            if (sessions[activeIdx] !== s) return;
+            syncTermSize(s);
+            restoreSessionScrollPosition(s);
+            if (!(s.hostKeyMismatch && !s.hostKeyMismatch.dismissed) && !(s.authRetry && !s.authRetry.dismissed)) {
+                try { s.term.focus(); } catch (e) { }
+            }
+        });
+    } else {
+        setTimeout(function () {
+            syncTermSize(s);
+            restoreSessionScrollPosition(s);
+            if (sessions[activeIdx] !== s || (s.hostKeyMismatch && !s.hostKeyMismatch.dismissed)) return;
+            try { s.term.focus(); } catch (e) { }
+        }, 50);
+    }
     updateMetricsForActive();
     if (s._connected && (prevIdx !== idx || (!s.sysInfoTimer && !s.sysInfoStartTimer))) startTopbarMetricsPolling(s);
     updateFontSizeLabel();
@@ -935,18 +1125,21 @@ function renderTabs() {
             // RDP 标签用显示器图标区分，并且没有「服务器详情」入口
             // ——那套指标是通过 SSH 执行命令采集的。
             var stateCls = s._connected ? 'rdp-tab-badge live' : 'rdp-tab-badge';
+            var rdpDotCls = s._connected ? 'is-connected' : (s._connectionState === 'connecting' ? 'is-connecting' : 'is-disconnected');
             return '<div class="' + cls + ' is-rdp" onclick="switchTab(' + i + ',true)">' +
-                '<span class="tab-main"><span class="' + stateCls + '" title="远程桌面">' +
+                '<span class="tab-main"><span class="tab-status-dot ' + rdpDotCls + '" aria-hidden="true"></span><span class="' + stateCls + '" title="远程桌面">' +
                 '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="12" height="12"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8M12 17v4"/></svg></span>' +
                 '<span class="tab-ip" ondblclick="event.stopPropagation();copyIP(sessions[' + i + '].hostname)" title="单击切换标签，双击复制 IP">' + esc(formatHostForInput(s.hostname)) + '</span></span>' +
                 '<button class="tab-close" onclick="event.stopPropagation();closeTab(' + i + ')">' +
                 '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg></button></div>';
         }
         var state = s._connectionState || (s._connected ? 'connected' : 'idle');
-        var stateLabel = state === 'disconnected' ? '已断开' : (state === 'connecting' ? '连接中' : '');
+        var dotCls = state === 'connected' ? 'is-connected' : (state === 'connecting' || s._autoReconnectTimer ? 'is-connecting' : 'is-disconnected');
+        var dotTitle = dotCls === 'is-connected' ? '在线' : (dotCls === 'is-connecting' ? '连接/重连中' : '已断开');
+        var stateLabel = state === 'disconnected' ? (s._autoReconnectTimer ? '重连中' : '已断开') : (state === 'connecting' ? '连接中' : '');
         var stateBadge = stateLabel ? '<span class="ssh-state-label" role="status">' + stateLabel + '</span>' : '';
         return '<div class="' + cls + ' ssh-' + state + '" onclick="switchTab(' + i + ',true)">' +
-            '<span class="tab-main"><span class="tab-ip" ondblclick="event.stopPropagation();copyIP(sessions[' + i + '].hostname)" title="单击切换标签，双击复制 IP">' + esc(formatHostForInput(s.hostname)) + '</span>' +
+            '<span class="tab-main"><span class="tab-status-dot ' + dotCls + '" title="' + dotTitle + '" aria-hidden="true"></span><span class="tab-ip" ondblclick="event.stopPropagation();copyIP(sessions[' + i + '].hostname)" title="单击切换标签 (Alt+' + (i + 1) + ')，双击复制 IP">' + esc(formatHostForInput(s.hostname)) + '</span>' +
             stateBadge +
             '<button class="tab-info" onclick="event.stopPropagation();openServerInfoModal(' + i + ')" title="服务器详情">' +
             '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><line x1="12" y1="10" x2="12" y2="16"/><circle cx="12" cy="7" r="1"/></svg></button></span>' +
@@ -1088,7 +1281,7 @@ function formatHostKeyInfo(info) {
 }
 
 function normalizeHostKeyPreference(value) {
-    return value === 'once' || value === 'cancel' ? value : 'replace';
+    return value === 'once' || value === 'replace' ? value : 'cancel';
 }
 
 function showHostKeyMismatchModal(session) {
@@ -1345,9 +1538,194 @@ function warmTerminalEndpoint() {
     }).catch(function () {});
 }
 
+var SSH_STAGE_ORDER = [
+    { key: 'ws', label: '通道握手' },
+    { key: 'dns', label: 'DNS 解析' },
+    { key: 'tcp', label: 'TCP/TLS' },
+    { key: 'ssh', label: 'SSH 认证' },
+    { key: 'pty', label: 'PTY 就绪' }
+];
+var SSH_RECONNECT_DELAYS_SEC = [3, 5, 8, 12, 15];
+var SSH_HEARTBEAT_INTERVAL_MS = 15000;
+var SSH_HEARTBEAT_STALE_MS = 42000;
+
+function diagnoseClientConnectionError(rawMessage) {
+    var raw = String(rawMessage || '').trim();
+    var lower = raw.toLowerCase();
+    if (lower.indexOf('blocked private/internal') >= 0) {
+        return { title: '安全策略拦截了内网/私有地址', hint: '服务端已开启私网拦截 (WEBSSH_BLOCK_PRIVATE_TARGETS=true)，禁止访问 127.0.0.1 或局域网地址。', message: raw };
+    }
+    if (lower.indexOf('webssh_allowed_targets') >= 0) {
+        return { title: '目标地址不在出口白名单内', hint: '请检查服务端 WEBSSH_ALLOWED_TARGETS 配置。', message: raw };
+    }
+    if (lower.indexOf('no such host') >= 0 || lower.indexOf('resolve target host') >= 0) {
+        return { title: '域名解析 (DNS) 失败', hint: '请检查主机名拼写是否正确，或改用服务器公网 IP。', message: raw };
+    }
+    if (lower.indexOf('connection refused') >= 0) {
+        return { title: '目标端口拒绝连接', hint: '请确认 SSH 端口号（默认 22）是否正确以及目标服务器 sshd 服务已启动。', message: raw };
+    }
+    if (lower.indexOf('timeout') >= 0 || lower.indexOf('deadline exceeded') >= 0) {
+        return { title: '连接超时（服务器无响应）', hint: '请检查云服务器安全组、防火墙端口放行规则及当前网络连通性。', message: raw };
+    }
+    if (lower.indexOf('unable to authenticate') >= 0 || lower.indexOf('permission denied') >= 0) {
+        return { title: 'SSH 身份认证失败', hint: '请核对用户名、密码或私钥是否匹配，并确认目标机允许对应认证方式。', message: raw };
+    }
+    if (lower.indexOf('parse private key') >= 0 || lower.indexOf('passphrase') >= 0) {
+        return { title: '私钥格式错误或口令不匹配', hint: '请粘贴完整的 BEGIN/END OpenSSH 私钥，并核对加密私钥的 Passphrase。', message: raw };
+    }
+    return { title: 'SSH 连接异常', hint: '请核对服务器地址、端口、凭据与防火墙规则后重试。', message: raw };
+}
+
+function showLoginDiagnosis(diag) {
+    var panel = document.getElementById('loginDiagnosisPanel');
+    if (!panel || !diag) return;
+    panel.innerHTML =
+        '<div class="login-diag-head"><span>' + esc(diag.title || '连接失败') + '</span><button type="button" class="login-diag-close" onclick="hideLoginDiagnosis()" aria-label="关闭诊断">×</button></div>' +
+        '<div class="login-diag-hint">' + esc(diag.hint || '') + '</div>' +
+        (diag.message ? '<div class="login-diag-raw">' + esc(diag.message) + '</div>' : '');
+    panel.hidden = false;
+}
+
+function hideLoginDiagnosis() {
+    var panel = document.getElementById('loginDiagnosisPanel');
+    if (panel) { panel.hidden = true; panel.innerHTML = ''; }
+}
+
+function cancelSessionAutoReconnect(session) {
+    if (!session) return;
+    if (session._autoReconnectTimer) {
+        clearInterval(session._autoReconnectTimer);
+        session._autoReconnectTimer = null;
+    }
+    session._autoReconnectCountdown = 0;
+}
+
+function triggerBannerReconnect() {
+    var s = getActiveSession();
+    if (!s || s.kind === 'rdp') return;
+    cancelSessionAutoReconnect(s);
+    s._autoReconnectAttempts = 0;
+    s._connDiagnosis = null;
+    reconnectSshSession(s);
+}
+
+function cancelBannerReconnect() {
+    var s = getActiveSession();
+    if (!s) return;
+    cancelSessionAutoReconnect(s);
+    s._bannerDismissed = true;
+    renderTabs();
+    renderTermConnBanner(s);
+}
+
+function dismissConnBanner() {
+    var s = getActiveSession();
+    if (!s) return;
+    s._bannerDismissed = true;
+    renderTermConnBanner(s);
+}
+
+function renderTermConnBanner(session) {
+    var banner = document.getElementById('termConnBanner');
+    if (!banner) return;
+    var active = getActiveSession();
+    if (!session || session !== active || session.kind === 'rdp' || session._connected || session._bannerDismissed) {
+        banner.hidden = true;
+        banner.className = 'term-conn-banner';
+        banner.innerHTML = '';
+        return;
+    }
+    if (session._connectionState === 'connecting') {
+        var curStage = session._connStage || 'ws';
+        var curIdx = SSH_STAGE_ORDER.findIndex(function (item) { return item.key === curStage; });
+        if (curIdx < 0) curIdx = 0;
+        var stepsHtml = SSH_STAGE_ORDER.map(function (item, idx) {
+            var cls = idx < curIdx ? 'term-conn-step done' : (idx === curIdx ? 'term-conn-step active' : 'term-conn-step');
+            var prefix = idx < curIdx ? '✓ ' : (idx === curIdx ? '● ' : '');
+            return '<span class="' + cls + '">' + prefix + esc(item.label) + '</span>';
+        }).join('<span>→</span>');
+        banner.className = 'term-conn-banner';
+        banner.innerHTML =
+            '<span class="spinner" aria-hidden="true"></span>' +
+            '<div class="term-conn-banner-body">' +
+            '<div class="term-conn-banner-title">' + esc(session._connStageLabel || '正在建立连接通道…') + '</div>' +
+            '<div class="term-conn-steps">' + stepsHtml + '</div>' +
+            '</div>';
+        banner.hidden = false;
+        return;
+    }
+    if (session._autoReconnectTimer && session._autoReconnectCountdown > 0) {
+        banner.className = 'term-conn-banner is-warn';
+        banner.innerHTML =
+            '<span class="tab-status-dot is-connecting" aria-hidden="true"></span>' +
+            '<div class="term-conn-banner-body">' +
+            '<div class="term-conn-banner-title">网络波动导致连接断开 · ' + session._autoReconnectCountdown + ' 秒后自动重连（第 ' + (session._autoReconnectAttempts || 1) + '/' + SSH_RECONNECT_DELAYS_SEC.length + ' 次）</div>' +
+            '<div class="term-conn-banner-hint">重连成功后将自动恢复终端焦点</div>' +
+            '</div>' +
+            '<div class="term-conn-banner-actions">' +
+            '<button type="button" class="term-conn-btn primary" onclick="triggerBannerReconnect()">立即重连</button>' +
+            '<button type="button" class="term-conn-btn" onclick="cancelBannerReconnect()">取消</button>' +
+            '</div>';
+        banner.hidden = false;
+        return;
+    }
+    if (session._connDiagnosis) {
+        var d = session._connDiagnosis;
+        banner.className = 'term-conn-banner is-error';
+        banner.innerHTML =
+            '<span class="tab-status-dot is-disconnected" aria-hidden="true"></span>' +
+            '<div class="term-conn-banner-body">' +
+            '<div class="term-conn-banner-title">' + esc(d.title || '连接失败') + '</div>' +
+            '<div class="term-conn-banner-hint">' + esc(d.hint || '') + '</div>' +
+            '</div>' +
+            '<div class="term-conn-banner-actions">' +
+            '<button type="button" class="term-conn-btn primary" onclick="triggerBannerReconnect()">重试</button>' +
+            '<button type="button" class="term-conn-btn" onclick="dismissConnBanner()">关闭</button>' +
+            '</div>';
+        banner.hidden = false;
+        return;
+    }
+    banner.hidden = true;
+}
+
+function scheduleSessionAutoReconnect(session) {
+    if (!session || sessions.indexOf(session) === -1 || session._manualDisconnect) return;
+    cancelSessionAutoReconnect(session);
+    var attempt = (session._autoReconnectAttempts || 0) + 1;
+    if (attempt > SSH_RECONNECT_DELAYS_SEC.length) {
+        session._connDiagnosis = {
+            title: '自动重连次数已达上限',
+            hint: '连续 ' + SSH_RECONNECT_DELAYS_SEC.length + ' 次重连均未成功，请检查本地网络或目标服务器状态后手动点击重试。',
+            message: ''
+        };
+        renderTabs();
+        renderTermConnBanner(session);
+        return;
+    }
+    session._autoReconnectAttempts = attempt;
+    session._autoReconnectCountdown = SSH_RECONNECT_DELAYS_SEC[attempt - 1];
+    session._bannerDismissed = false;
+    renderTabs();
+    renderTermConnBanner(session);
+    session._autoReconnectTimer = setInterval(function () {
+        if (sessions.indexOf(session) === -1 || session._connected) {
+            cancelSessionAutoReconnect(session);
+            return;
+        }
+        session._autoReconnectCountdown--;
+        if (session._autoReconnectCountdown <= 0) {
+            cancelSessionAutoReconnect(session);
+            startSessionConnection(session);
+            return;
+        }
+        renderTermConnBanner(session);
+    }, 1000);
+}
+
 function invalidateSessionConnection(session) {
     if (!session) return;
     session._connectGeneration = (session._connectGeneration || 0) + 1;
+    cancelSessionAutoReconnect(session);
     clearTerminalInputQueue(session);
     clearTermWriteQueue(session);
     stopServerInfoNetStream(session);
@@ -1410,10 +1788,19 @@ function connectSession(session) {
 
         function markConnected() {
             if (session._connected) return;
+            cancelSessionAutoReconnect(session);
+            session._autoReconnectAttempts = 0;
+            session._connDiagnosis = null;
+            session._bannerDismissed = false;
+            session._connStage = 'ready';
+            session._connStageLabel = '连接就绪';
             session._connected = true;
             session._connectionState = 'connected';
             session._disconnectNoticeShown = false;
+            session._lastPongAt = Date.now();
+            hideLoginDiagnosis();
             renderTabs();
+            renderTermConnBanner(session);
             // A persisted replacement can be removed from the payload as soon
             // as the terminal handshake succeeds.  A one-time decision must
             // remain available to SFTP/editor/sysinfo connections opened by
@@ -1426,29 +1813,79 @@ function connectSession(session) {
             updateHostKeyMismatchModalForActive();
             showToast(session.hostname + ' 连接成功', 'success');
             maybeShowFirstServerInfoGuide(session);
-            session.heartbeat = setInterval(function () { if (ws.readyState === 1) ws.send('ping'); }, 30000);
+            session.heartbeat = setInterval(function () {
+                if (!isCurrentConnection() || session.ws !== ws || ws.readyState !== 1) return;
+                if (session._lastPongAt && Date.now() - session._lastPongAt > SSH_HEARTBEAT_STALE_MS) {
+                    showToast(session.hostname + ' 心跳超时，正在尝试自动重连…', 'error');
+                    try { ws.close(); } catch (e) { }
+                    return;
+                }
+                try { ws.send('ping'); } catch (e) { }
+            }, SSH_HEARTBEAT_INTERVAL_MS);
             startTopbarMetricsPolling(session);
             if (serverInfoModalIdx >= 0 && sessions[serverInfoModalIdx] === session) {
                 fetchSysInfoFor(session);
                 startServerInfoNetStream(session);
             }
             syncTermSize(session, true);
+            if (sessions[activeIdx] === session && session.term) {
+                try { session.term.focus(); } catch (e) { }
+            }
             handleRemoteEditorsSessionConnected(session);
             scheduleSftpWarmup(session);
         }
 
+        session._connStage = 'ws';
+        session._connStageLabel = '正在建立 WebSocket 加密通道…';
+        session._bannerDismissed = false;
+        session._connDiagnosis = null;
+        renderTermConnBanner(session);
+
         ws.onopen = function () {
             if (!isCurrentConnection() || session.ws !== ws) return;
             if (transportTimer) { clearTimeout(transportTimer); transportTimer = null; }
+            session._lastPongAt = Date.now();
+            session._connStage = 'dns';
+            session._connStageLabel = '正在解析 DNS 并校验安全策略…';
+            renderTermConnBanner(session);
             ws.send(session.sshInfo);
         };
 
         ws.onmessage = function (e) {
             if (!isCurrentConnection() || session.ws !== ws) return;
+            session._lastPongAt = Date.now();
             var isText = typeof e.data === 'string';
             var controlMessage = isText ? parseTerminalControlMessage(e.data) : null;
+            if (controlMessage && controlMessage.type === 'pong') {
+                return;
+            }
+            if (controlMessage && controlMessage.type === 'connection-stage') {
+                session._connStage = controlMessage.stage || session._connStage;
+                session._connStageLabel = controlMessage.label || session._connStageLabel;
+                renderTermConnBanner(session);
+                return;
+            }
+            if (controlMessage && controlMessage.type === 'connection-diagnosis') {
+                failedBeforeConnect = true;
+                var diag = {
+                    code: controlMessage.code || 'connect_failed',
+                    title: controlMessage.title || 'SSH 连接失败',
+                    hint: controlMessage.hint || '',
+                    message: controlMessage.message || ''
+                };
+                session._connDiagnosis = diag;
+                session._bannerDismissed = false;
+                showLoginDiagnosis(diag);
+                renderTermConnBanner(session);
+                return;
+            }
             if (controlMessage && controlMessage.type === 'connection-error') {
                 failedBeforeConnect = true;
+                var errDiag = diagnoseClientConnectionError(controlMessage.message);
+                session._connDiagnosis = errDiag;
+                session._bannerDismissed = false;
+                showLoginDiagnosis(errDiag);
+                renderTermConnBanner(session);
                 showToast(session.hostname + ' 连接失败：' + controlMessage.message, 'error');
                 return;
             }
@@ -1503,13 +1940,29 @@ function connectSession(session) {
             cancelSessionSftpRequests(session, false, true);
             handleRemoteEditorsSessionDisconnected(session);
             if (wasConnected && sessions.indexOf(session) !== -1) {
-                showToast(session.hostname + ' 连接已关闭', 'info');
+                showToast(session.hostname + ' 连接已断开', 'info');
                 var sftpPanel = document.getElementById('sftpPanel');
                 if (sessions[activeIdx] === session && sftpPanel && sftpPanel.classList.contains('open')) {
                     document.getElementById('sftpBody').innerHTML = '<div class="sftp-loading">SSH 连接已关闭</div>';
                 }
+                if (!session._manualDisconnect) {
+                    scheduleSessionAutoReconnect(session);
+                }
             }
-            if (!wasConnected && !failedBeforeConnect) showToast(session.hostname + ' 无法连接', 'error');
+            if (!wasConnected && !failedBeforeConnect) {
+                if (session._autoReconnectAttempts > 0 && !session._manualDisconnect) {
+                    scheduleSessionAutoReconnect(session);
+                } else {
+                    var fallbackDiag = session._connDiagnosis || diagnoseClientConnectionError('connection refused or network timeout');
+                    session._connDiagnosis = fallbackDiag;
+                    session._bannerDismissed = false;
+                    showLoginDiagnosis(fallbackDiag);
+                    renderTermConnBanner(session);
+                    showToast(session.hostname + ' ' + fallbackDiag.title, 'error');
+                }
+            } else {
+                renderTermConnBanner(session);
+            }
         };
     }
 
@@ -1637,6 +2090,8 @@ function closeTab(idx) {
     closeRemoteEditorsForSession(s, true);
     if (sftpRemoteSessionId === s.id) hideSftpRemoteModal();
     if (sftpDirPickerSessionId === s.id) hideSftpDirPicker();
+    s._manualDisconnect = true;
+    cancelSessionAutoReconnect(s);
     cancelSessionSftpRequests(s, true);
     invalidateSessionConnection(s);
     if (s.ws) s.ws.close();
@@ -1648,6 +2103,7 @@ function closeTab(idx) {
     if (s._dataDisposable && typeof s._dataDisposable.dispose === 'function') { try { s._dataDisposable.dispose(); } catch (e) { } }
     if (s._selectionDisposable && typeof s._selectionDisposable.dispose === 'function') { try { s._selectionDisposable.dispose(); } catch (e) { } }
     if (s._selectionCopyTimer != null) clearTimeout(s._selectionCopyTimer);
+    disposeTerminalRenderer(s);
     if (s.term) s.term.dispose();
     if (s.termDiv) s.termDiv.remove();
     sessions.splice(idx, 1);
@@ -6134,29 +6590,60 @@ function syncSftpSearchControls(session, filteredCount) {
     count.title = query.trim() ? '匹配 ' + matched + ' 项，共 ' + list.length + ' 项' : '当前目录共 ' + list.length + ' 项';
 }
 
+function sftpRowData(el) {
+    var row = el && el.closest ? el.closest('.sftp-row') : null;
+    if (!row) return null;
+    return {
+        path: row.dataset.sftpPath || '',
+        isDir: row.dataset.sftpDir === '1',
+        size: parseInt(row.dataset.sftpSize, 10) || 0,
+        downloadable: row.dataset.sftpDownloadable === '1',
+        previewable: row.dataset.sftpPreviewable === '1',
+        previewKind: row.dataset.sftpPreviewKind || '',
+        previewMime: row.dataset.sftpPreviewMime || ''
+    };
+}
+
+function handleSftpRowClick(rowEl) {
+    var data = sftpRowData(rowEl);
+    if (!data || !data.path) return;
+    if (data.isDir) { sftpLoad(data.path); return; }
+    if (data.previewable) { openRemotePreview(data.path, data.previewKind, data.previewMime); return; }
+    if (data.downloadable) sftpDownload(data.path, data.size);
+}
+
+function handleSftpRowAction(event, btnEl, action) {
+    if (event) event.stopPropagation();
+    var data = sftpRowData(btnEl);
+    if (!data || !data.path) return;
+    if (action === 'preview') openRemotePreview(data.path, data.previewKind, data.previewMime);
+    else if (action === 'edit') openRemoteEditor(data.path);
+    else if (action === 'rename') requestSftpRename(data.path, data.isDir);
+    else if (action === 'download') sftpDownload(data.path, data.isDir ? 0 : data.size, data.isDir);
+    else if (action === 'delete') requestSftpDelete(data.path, data.isDir);
+}
+
 function renderSftpRow(f, actualPath) {
     f = f || {};
     var name = String(f.Name || '');
     var isDir = !!f.IsDir;
     var fp = (actualPath === '/' ? '/' : actualPath + '/') + name;
-    var fpArg = escAttr(JSON.stringify(fp));
     var mediaKind = f.PreviewKind === 'video' ? 'video' : (f.PreviewKind === 'image' ? 'image' : '');
     var icon = isDir ? '<svg class="sftp-icon dir" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 19a2 2 0 01-2 2H4a2 2 0 01-2-2V5a2 2 0 012-2h5l2 3h9a2 2 0 012 2z"/></svg>' : '<svg class="sftp-icon file ' + mediaKind + '" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M13 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V9z"/><polyline points="13 2 13 9 20 9"/></svg>';
     var sizeBytes = Math.max(0, parseInt(f.SizeBytes, 10) || 0);
     var downloadable = !!f.Downloadable;
-    var previewKindArg = escAttr(JSON.stringify(f.PreviewKind || ''));
-    var previewMimeArg = escAttr(JSON.stringify(f.PreviewMime || ''));
-    var click = isDir ? 'onclick="sftpLoad(' + fpArg + ')"' : (f.Previewable ? 'onclick="openRemotePreview(' + fpArg + ',' + previewKindArg + ',' + previewMimeArg + ')"' : (downloadable ? 'onclick="sftpDownload(' + fpArg + ',' + sizeBytes + ')"' : ''));
+    var rowAttrs = ' data-sftp-path="' + escAttr(fp) + '" data-sftp-dir="' + (isDir ? '1' : '0') + '" data-sftp-size="' + sizeBytes + '" data-sftp-downloadable="' + (downloadable ? '1' : '0') + '" data-sftp-previewable="' + (f.Previewable ? '1' : '0') + '" data-sftp-preview-kind="' + escAttr(f.PreviewKind || '') + '" data-sftp-preview-mime="' + escAttr(f.PreviewMime || '') + '"';
+    var click = (isDir || f.Previewable || downloadable) ? ' onclick="handleSftpRowClick(this)"' : '';
     var previewTitle = f.Previewable ? (f.PreviewKind === 'video' ? '在线视频预览' : '在线图片预览') : (f.PreviewReason || '');
-    var preview = isDir || (!f.Previewable && !f.PreviewReason) ? '' : '<button class="sftp-preview' + (f.Previewable ? '' : ' disabled') + '" ' + (f.Previewable ? 'onclick="event.stopPropagation();openRemotePreview(' + fpArg + ',' + previewKindArg + ',' + previewMimeArg + ')"' : 'data-message="' + escAttr(previewTitle) + '" onclick="event.stopPropagation();showSftpFileActionMessage(event)"') + ' title="' + escAttr(previewTitle) + '" aria-label="' + escAttr(previewTitle + ' ' + name) + '"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" width="12" height="12"><path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6S2 12 2 12z"/><circle cx="12" cy="12" r="2.8"/></svg></button>';
+    var preview = isDir || (!f.Previewable && !f.PreviewReason) ? '' : '<button class="sftp-preview' + (f.Previewable ? '' : ' disabled') + '" ' + (f.Previewable ? 'onclick="handleSftpRowAction(event,this,\'preview\')"' : 'data-message="' + escAttr(previewTitle) + '" onclick="event.stopPropagation();showSftpFileActionMessage(event)"') + ' title="' + escAttr(previewTitle) + '" aria-label="' + escAttr(previewTitle + ' ' + name) + '"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" width="12" height="12"><path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6S2 12 2 12z"/><circle cx="12" cy="12" r="2.8"/></svg></button>';
     var editTitle = f.Editable ? '在线编辑' : (f.EditReason || '此文件不支持在线编辑');
-    var edit = isDir ? '' : '<button class="sftp-edit' + (f.Editable ? '' : ' disabled') + '" ' + (f.Editable ? 'onclick="event.stopPropagation();openRemoteEditor(' + fpArg + ')"' : 'data-message="' + escAttr(editTitle) + '" onclick="event.stopPropagation();showSftpFileActionMessage(event)"') + ' title="' + escAttr(editTitle) + '" aria-label="' + escAttr(editTitle + ' ' + name) + '"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="12" height="12"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 013 3L7 19l-4 1-1 1 1-4z"/></svg></button>';
-    var rename = '<button class="sftp-rename" onclick="event.stopPropagation();requestSftpRename(' + fpArg + ',' + (isDir ? 'true' : 'false') + ')" title="重命名" aria-label="' + escAttr('重命名 ' + name) + '"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" width="12" height="12"><path d="M4 20h4l11-11a2.8 2.8 0 0 0-4-4L4 16v4z"/><path d="M13.5 6.5l4 4"/></svg></button>';
+    var edit = isDir ? '' : '<button class="sftp-edit' + (f.Editable ? '' : ' disabled') + '" ' + (f.Editable ? 'onclick="handleSftpRowAction(event,this,\'edit\')"' : 'data-message="' + escAttr(editTitle) + '" onclick="event.stopPropagation();showSftpFileActionMessage(event)"') + ' title="' + escAttr(editTitle) + '" aria-label="' + escAttr(editTitle + ' ' + name) + '"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="12" height="12"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 013 3L7 19l-4 1-1 1 1-4z"/></svg></button>';
+    var rename = '<button class="sftp-rename" onclick="handleSftpRowAction(event,this,\'rename\')" title="重命名" aria-label="' + escAttr('重命名 ' + name) + '"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" width="12" height="12"><path d="M4 20h4l11-11a2.8 2.8 0 0 0-4-4L4 16v4z"/><path d="M13.5 6.5l4 4"/></svg></button>';
     var dlTitle = downloadable ? (isDir ? '压缩并下载文件夹' : '下载') : (f.DownloadReason || '此项目不支持下载');
-    var dl = '<button class="sftp-dl' + (isDir ? ' directory' : '') + (downloadable ? '' : ' disabled') + '" ' + (downloadable ? 'onclick="event.stopPropagation();sftpDownload(' + fpArg + ',' + (isDir ? 0 : sizeBytes) + ',' + (isDir ? 'true' : 'false') + ')"' : 'data-message="' + escAttr(dlTitle) + '" onclick="event.stopPropagation();showSftpFileActionMessage(event)"') + ' title="' + escAttr(dlTitle) + '" aria-label="' + escAttr(dlTitle + ' ' + name) + '"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="12" height="12"><path d="M21 15v4a2 2 0 01-2 2H5a2 2 0 01-2-2v-4M7 10l5 5 5-5M12 15V3"/></svg></button>';
-    var del = '<button class="sftp-delete" onclick="event.stopPropagation();requestSftpDelete(' + fpArg + ',' + (isDir ? 'true' : 'false') + ')" title="删除" aria-label="' + escAttr('删除 ' + name) + '"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="12" height="12"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg></button>';
+    var dl = '<button class="sftp-dl' + (isDir ? ' directory' : '') + (downloadable ? '' : ' disabled') + '" ' + (downloadable ? 'onclick="handleSftpRowAction(event,this,\'download\')"' : 'data-message="' + escAttr(dlTitle) + '" onclick="event.stopPropagation();showSftpFileActionMessage(event)"') + ' title="' + escAttr(dlTitle) + '" aria-label="' + escAttr(dlTitle + ' ' + name) + '"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="12" height="12"><path d="M21 15v4a2 2 0 01-2 2H5a2 2 0 01-2-2v-4M7 10l5 5 5-5M12 15V3"/></svg></button>';
+    var del = '<button class="sftp-delete" onclick="handleSftpRowAction(event,this,\'delete\')" title="删除" aria-label="' + escAttr('删除 ' + name) + '"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="12" height="12"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg></button>';
     var linkMark = f.IsSymlink ? '<span class="sftp-link-mark" title="符号链接"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M10 13a5 5 0 007.54.54l3-3a5 5 0 00-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 00-7.54-.54l-3 3a5 5 0 007.07 7.07l1.71-1.71"/></svg></span>' : '';
-    return '<div class="sftp-row" ' + click + '>' + icon + '<span class="sftp-name">' + esc(name) + '</span>' + linkMark + '<span class="sftp-meta">' + esc(f.Size) + '</span>' + preview + edit + rename + dl + del + '</div>';
+    return '<div class="sftp-row"' + rowAttrs + click + '>' + icon + '<span class="sftp-name">' + esc(name) + '</span>' + linkMark + '<span class="sftp-meta">' + esc(f.Size) + '</span>' + preview + edit + rename + dl + del + '</div>';
 }
 
 function renderSftpList(session) {
@@ -9087,7 +9574,7 @@ function sftpDirLoad(path, session) {
             if (path !== '/') rows.push('<button type="button" class="sftp-dir-row up" onclick="sftpDirUp()">.. 上级目录</button>');
             rows = rows.concat(list.map(function (f) {
                 var fp = (path === '/' ? '/' : path + '/') + f.Name;
-                return '<button type="button" class="sftp-dir-row" onclick="sftpDirLoad(' + escAttr(JSON.stringify(fp)) + ')"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="14" height="14"><path d="M22 19a2 2 0 01-2 2H4a2 2 0 01-2-2V5a2 2 0 012-2h5l2 3h9a2 2 0 012 2z"/></svg><span>' + esc(f.Name) + '</span></button>';
+                return '<button type="button" class="sftp-dir-row" data-sftp-dir-path="' + escAttr(fp) + '" onclick="sftpDirLoad(this.dataset.sftpDirPath)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="14" height="14"><path d="M22 19a2 2 0 01-2 2H4a2 2 0 01-2-2V5a2 2 0 012-2h5l2 3h9a2 2 0 012 2z"/></svg><span>' + esc(f.Name) + '</span></button>';
             }));
             listEl.innerHTML = rows.join('') || '<div class="sftp-loading">没有子目录</div>';
         })
@@ -10785,7 +11272,7 @@ function initPreviewMode() {
 // ==================== Splash Screen ====================
 (function () {
     var splashStart = Date.now();
-    var MIN_SPLASH = 1500;
+    var MIN_SPLASH = 120;
     var dismissed = false;
 
     function doFade() {
@@ -10794,7 +11281,7 @@ function initPreviewMode() {
         var el = document.getElementById('splash');
         if (!el) return;
         el.classList.add('fade-out');
-        setTimeout(function () { if (el.parentNode) el.parentNode.removeChild(el); }, 650);
+        setTimeout(function () { if (el.parentNode) el.parentNode.removeChild(el); }, 260);
     }
 
     function dismissSplash() {
@@ -10823,64 +11310,24 @@ loadProxyConfig();
 tryAutoLogin();
 initPreviewMode();
 
-var connBookmarkModalEl = document.getElementById('connBookmarkModal');
-if (connBookmarkModalEl) {
-    connBookmarkModalEl.addEventListener('click', function (event) {
-        if (event.target === connBookmarkModalEl) closeConnBookmarkModal();
-    });
-}
-var authModalEl = document.getElementById('authModal');
-if (authModalEl) {
-    authModalEl.addEventListener('click', function (e) {
-        if (e.target === authModalEl) hideAuthModal();
-    });
-}
-var sshAuthRetryModalEl = document.getElementById('sshAuthRetryModal');
-if (sshAuthRetryModalEl) {
-    sshAuthRetryModalEl.addEventListener('click', function (e) {
-        if (e.target === sshAuthRetryModalEl) hideSSHAuthRetryModal(true);
-    });
-}
-var sftpDownloadConfirmModalEl = document.getElementById('sftpDownloadConfirmModal');
-if (sftpDownloadConfirmModalEl) {
-    sftpDownloadConfirmModalEl.addEventListener('click', function (e) {
-        if (e.target === sftpDownloadConfirmModalEl) hideSftpDownloadConfirm();
-    });
-}
-var sftpDeleteConfirmModalEl = document.getElementById('sftpDeleteConfirmModal');
-if (sftpDeleteConfirmModalEl) {
-    sftpDeleteConfirmModalEl.addEventListener('click', function (e) {
-        if (e.target === sftpDeleteConfirmModalEl) hideSftpDeleteConfirm();
-    });
-}
-var sftpRenameModalEl = document.getElementById('sftpRenameModal');
-if (sftpRenameModalEl) {
-    sftpRenameModalEl.addEventListener('click', function (e) {
-        if (e.target === sftpRenameModalEl) hideSftpRenameConfirm();
-    });
-}
+[
+    ['connBookmarkModal', closeConnBookmarkModal],
+    ['authModal', hideAuthModal],
+    ['sshAuthRetryModal', function () { hideSSHAuthRetryModal(true); }],
+    ['sftpDownloadConfirmModal', hideSftpDownloadConfirm],
+    ['sftpDeleteConfirmModal', hideSftpDeleteConfirm],
+    ['sftpRenameModal', hideSftpRenameConfirm],
+    ['editScriptModal', hideEditScriptModal],
+    ['scriptManagerModal', hideScriptManager],
+    ['siteBookmarkRestoreModal', hideSiteScriptRestoreConfirm]
+].forEach(function (pair) {
+    var el = document.getElementById(pair[0]);
+    if (el) el.addEventListener('click', function (e) { if (e.target === el) pair[1](); });
+});
 var sftpRenameInputEl = document.getElementById('sftpRenameInput');
 if (sftpRenameInputEl) sftpRenameInputEl.addEventListener('keydown', function (e) {
     if (e.key === 'Enter') { e.preventDefault(); confirmSftpRename(); }
 });
-var editScriptModalEl = document.getElementById('editScriptModal');
-if (editScriptModalEl) {
-    editScriptModalEl.addEventListener('click', function (e) {
-        if (e.target === editScriptModalEl) hideEditScriptModal();
-    });
-}
-var scriptManagerModalEl = document.getElementById('scriptManagerModal');
-if (scriptManagerModalEl) {
-    scriptManagerModalEl.addEventListener('click', function (e) {
-        if (e.target === scriptManagerModalEl) hideScriptManager();
-    });
-}
-var siteBookmarkRestoreModalEl = document.getElementById('siteBookmarkRestoreModal');
-if (siteBookmarkRestoreModalEl) {
-    siteBookmarkRestoreModalEl.addEventListener('click', function (e) {
-        if (e.target === siteBookmarkRestoreModalEl) hideSiteScriptRestoreConfirm();
-    });
-}
 var categoryNameEl = document.getElementById('categoryName');
 if (categoryNameEl) categoryNameEl.addEventListener('keydown', function (e) {
     if (e.key === 'Enter') saveScriptCategory();
@@ -10985,4 +11432,86 @@ if (categoryNameEl) categoryNameEl.addEventListener('keydown', function (e) {
         if (window.__dismissSplash) window.__dismissSplash();
     };
     req.send();
+})();
+
+// ==================== Multi-Tab Shortcuts, Online Auto-Reconnect & Conflict Guard ====================
+(function () {
+    var shortcutTipShown = Object.create(null);
+
+    function isTerminalViewActive() {
+        var view = document.getElementById('terminalView');
+        return !!(view && view.classList.contains('active'));
+    }
+
+    function isTypingInNonTerminalInput(target) {
+        if (!target || !target.tagName) return false;
+        if (target.classList && target.classList.contains('xterm-helper-textarea')) return false;
+        var tag = target.tagName.toUpperCase();
+        return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || !!target.isContentEditable;
+    }
+
+    function notifyShortcutGuardOnce(key, message) {
+        if (shortcutTipShown[key]) return;
+        shortcutTipShown[key] = true;
+        if (typeof showToast === 'function') showToast(message, 'info');
+    }
+
+    window.addEventListener('keydown', function (event) {
+        if (!isTerminalViewActive() || !sessions.length || event.isComposing) return;
+
+        // Alt+1 ~ Alt+9: instant multi-tab switching with automatic terminal focus
+        if (event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey) {
+            var digit = parseInt(event.key, 10);
+            if (digit >= 1 && digit <= 9 && digit <= sessions.length) {
+                event.preventDefault();
+                event.stopPropagation();
+                switchTab(digit - 1, true);
+                return;
+            }
+        }
+
+        // Ctrl+Tab / Ctrl+Shift+Tab: cycle across tabs
+        if (event.ctrlKey && !event.altKey && !event.metaKey && event.key === 'Tab' && sessions.length > 1) {
+            event.preventDefault();
+            event.stopPropagation();
+            var step = event.shiftKey ? -1 : 1;
+            var nextIdx = (activeIdx + step + sessions.length) % sessions.length;
+            switchTab(nextIdx, true);
+            return;
+        }
+
+        // Intercept browser-destructive shortcuts while terminal workspace is active
+        var mod = (event.ctrlKey && !event.metaKey) || (event.metaKey && !event.ctrlKey);
+        if (!mod || event.altKey || event.shiftKey) return;
+        if (isTypingInNonTerminalInput(event.target)) return;
+
+        var key = String(event.key || '').toLowerCase();
+        var active = getActiveSession();
+        if (key === 'w') {
+            event.preventDefault();
+            if (active && active.kind !== 'rdp' && active._connected) {
+                sendTerminalInput(active, '\x17');
+            }
+            notifyShortcutGuardOnce('w', '已拦截 Ctrl+W 防止误关浏览器标签页（已转发删除前词到终端）');
+        } else if (key === 'r') {
+            event.preventDefault();
+            if (active && active.kind !== 'rdp' && active._connected) {
+                sendTerminalInput(active, '\x12');
+            }
+            notifyShortcutGuardOnce('r', '已拦截 Ctrl+R 防止误刷新页面（已转发历史搜索到终端）');
+        } else if (key === 's') {
+            event.preventDefault();
+            notifyShortcutGuardOnce('s', '已拦截 Ctrl+S 防止弹出浏览器保存网页对话框');
+        }
+    }, true);
+
+    // Trigger immediate reconnect when network recovers from offline state
+    window.addEventListener('online', function () {
+        sessions.forEach(function (s) {
+            if (s && s.kind !== 'rdp' && !s._connected && s._autoReconnectTimer && !s._manualDisconnect) {
+                cancelSessionAutoReconnect(s);
+                startSessionConnection(s);
+            }
+        });
+    });
 })();

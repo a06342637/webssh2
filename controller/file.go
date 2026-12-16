@@ -1842,6 +1842,13 @@ func DownloadFile(c *gin.Context) *ResponseBody {
 	return &responseBody
 }
 
+var remoteDownloadCopyBufPool = sync.Pool{
+	New: func() any {
+		buf := make([]byte, 64<<10)
+		return &buf
+	},
+}
+
 func RemoteDownloadFile(c *gin.Context) *ResponseBody {
 	var (
 		sshClient core.SSHClient
@@ -1942,7 +1949,9 @@ func RemoteDownloadFile(c *gin.Context) *ResponseBody {
 		_ = sshClient.Sftp.Remove(tmpPath)
 	}()
 	limited := &io.LimitedReader{R: resp.Body, N: maxBytes + 1}
-	written, copyErr := io.Copy(dstFile, limited)
+	copyBufPtr := remoteDownloadCopyBufPool.Get().(*[]byte)
+	written, copyErr := io.CopyBuffer(dstFile, limited, *copyBufPtr)
+	remoteDownloadCopyBufPool.Put(copyBufPtr)
 	if copyErr == nil && written <= maxBytes {
 		copyErr = validateRemoteDownloadByteCount(resp.ContentLength, written)
 	}
@@ -2061,6 +2070,14 @@ func sanitizeRemoteFilename(filename string) string {
 func UploadProgressWs(c *gin.Context) *ResponseBody {
 	responseBody := ResponseBody{Msg: "success"}
 	defer TimeCost(time.Now(), &responseBody)
+	releaseTunnel, ok := AcquireActiveTunnelSlot(requestIP(c))
+	if !ok {
+		c.Header("Retry-After", "5")
+		c.AbortWithStatusJSON(http.StatusTooManyRequests, ResponseBody{Msg: "当前 IP 活跃连接数已达上限"})
+		responseBody.Msg = "active tunnel quota exceeded"
+		return &responseBody
+	}
+	defer releaseTunnel()
 	id := strings.TrimSpace(c.Query("id"))
 	if id == "" || len(id) > 128 {
 		responseBody.Msg = "invalid upload id"

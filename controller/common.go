@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log"
 	"mime"
 	"net/http"
 	"net/url"
@@ -48,18 +49,32 @@ type sshInfoRequest struct {
 }
 
 func websocketOriginAllowed(r *http.Request) bool {
+	switch strings.ToLower(strings.TrimSpace(r.Header.Get("Sec-Fetch-Site"))) {
+	case "cross-site", "same-site":
+		log.Printf("[SECURITY][ws_origin_blocked] path=%s remote=%s reason=sec_fetch_site:%s", r.URL.Path, r.RemoteAddr, r.Header.Get("Sec-Fetch-Site"))
+		return false
+	}
 	origin := strings.TrimSpace(r.Header.Get("Origin"))
 	if origin == "" {
-		return true
+		if strings.EqualFold(strings.TrimSpace(os.Getenv("WEBSSH_ALLOW_EMPTY_WS_ORIGIN")), "true") {
+			return true
+		}
+		log.Printf("[SECURITY][ws_origin_blocked] path=%s remote=%s reason=missing_origin", r.URL.Path, r.RemoteAddr)
+		return false
 	}
 	u, ok := parseHTTPOrigin(origin)
 	if !ok {
+		log.Printf("[SECURITY][ws_origin_blocked] path=%s remote=%s origin=%q reason=invalid_origin", r.URL.Path, r.RemoteAddr, origin)
 		return false
 	}
 	if strings.EqualFold(u.Host, r.Host) && strings.EqualFold(u.Scheme, requestExternalScheme(r)) {
 		return true
 	}
-	return configuredOriginAllowed(u)
+	if configuredOriginAllowed(u) {
+		return true
+	}
+	log.Printf("[SECURITY][ws_origin_blocked] path=%s remote=%s origin=%q host=%q reason=origin_mismatch", r.URL.Path, r.RemoteAddr, origin, r.Host)
+	return false
 }
 
 func parseHTTPOrigin(raw string) (*url.URL, bool) {
@@ -215,6 +230,23 @@ func decodeSSHClient(c *gin.Context, sshInfo string) (core.SSHClient, error) {
 	client, err := core.DecodedMsgToSSHClient(sshInfo)
 	if err != nil {
 		return client, err
+	}
+	// Always bind TOFU known_hosts isolation to the server-managed HttpOnly
+	// trust-scope cookie when present, preventing clients from overriding
+	// TrustScope inside sshInfo to bypass stored host key checks.
+	if c != nil {
+		if value, exists := c.Get(trustScopeContextKey); exists {
+			if normalized, normalizeErr := core.NormalizeTrustScope(fmt.Sprint(value)); normalizeErr == nil {
+				client.TrustScope = normalized
+				return client, nil
+			}
+		}
+		if value, cookieErr := c.Cookie(trustScopeCookieName); cookieErr == nil {
+			if normalized, normalizeErr := core.NormalizeTrustScope(value); normalizeErr == nil {
+				client.TrustScope = normalized
+				return client, nil
+			}
+		}
 	}
 	if strings.TrimSpace(client.TrustScope) == "" {
 		client.TrustScope, err = requestTrustScope(c)

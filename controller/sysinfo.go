@@ -7,10 +7,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
+	"webssh/core"
 
 	"github.com/gin-gonic/gin"
 	"github.com/gorilla/websocket"
@@ -221,6 +223,15 @@ func SysInfoNetWs(c *gin.Context) *ResponseBody {
 	}
 	defer release()
 
+	releaseTunnel, ok := AcquireActiveTunnelSlot(requestIP(c))
+	if !ok {
+		c.Header("Retry-After", "5")
+		c.AbortWithStatusJSON(http.StatusTooManyRequests, ResponseBody{Msg: "当前 IP 活跃连接数已达上限"})
+		responseBody.Msg = "active tunnel quota exceeded"
+		return &responseBody
+	}
+	defer releaseTunnel()
+
 	wsConn, err := upgrader.Upgrade(c.Writer, c.Request, nil)
 	if err != nil {
 		responseBody.Msg = err.Error()
@@ -257,6 +268,7 @@ func SysInfoNetWs(c *gin.Context) *ResponseBody {
 		<-done
 	}()
 	sshInfo := string(initMsg)
+	core.ZeroBytes(initMsg)
 
 	sshClient, err := decodeSSHClient(c, sshInfo)
 	if err != nil {

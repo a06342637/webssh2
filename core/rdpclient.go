@@ -65,6 +65,16 @@ func (r *RDPRelay) Enabled() bool {
 	return r != nil && r.Kind != "" && r.Kind != RelayNone && strings.TrimSpace(r.Host) != ""
 }
 
+// ClearSecrets wipes relay password, private key, and passphrase from memory.
+func (r *RDPRelay) ClearSecrets() {
+	if r == nil {
+		return
+	}
+	r.Password = ""
+	r.PrivateKey = ""
+	r.Passphrase = ""
+}
+
 // Describe 给出一行可读的中转说明，用于回显给前端。
 func (r *RDPRelay) Describe() string {
 	if !r.Enabled() {

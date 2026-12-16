@@ -177,7 +177,9 @@ func parseEgressAllowlist() egressAllowlist {
 	return list
 }
 
-func egressIPBlocked(ip net.IP) bool {
+// IsBlockedPrivateIP reports whether ip belongs to a loopback, private,
+// link-local/metadata, multicast, or reserved address block.
+func IsBlockedPrivateIP(ip net.IP) bool {
 	if ip == nil || !ip.IsGlobalUnicast() || ip.IsPrivate() {
 		return true
 	}
@@ -187,6 +189,10 @@ func egressIPBlocked(ip net.IP) bool {
 		}
 	}
 	return false
+}
+
+func egressIPBlocked(ip net.IP) bool {
+	return IsBlockedPrivateIP(ip)
 }
 
 // ValidateEgressTarget resolves host and enforces WEBSSH_ALLOWED_TARGETS and

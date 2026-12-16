@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"log"
 	"net"
 	"os"
 	"path/filepath"
@@ -143,10 +144,12 @@ func hostKeyCallbackForScope(scope, action, confirmedFingerprint string) (ssh.Ho
 			mismatch := newHostKeyMismatchError(hostname, key, keyErr.Want)
 			switch action {
 			case "":
+				log.Printf("[SECURITY][hostkey_mismatch] host=%s presented=%s %s", hostname, mismatch.Presented.Algorithm, mismatch.Presented.Fingerprint)
 				return mismatch
 			case hostKeyActionTrustOnce, hostKeyActionReplace:
 				if confirmedFingerprint != mismatch.Presented.Fingerprint {
 					mismatch.Reason = "the presented fingerprint changed or was not confirmed"
+					log.Printf("[SECURITY][hostkey_mismatch] host=%s presented=%s %s reason=fingerprint_unconfirmed", hostname, mismatch.Presented.Algorithm, mismatch.Presented.Fingerprint)
 					return mismatch
 				}
 				if action == hostKeyActionReplace {
@@ -154,6 +157,7 @@ func hostKeyCallbackForScope(scope, action, confirmedFingerprint string) (ssh.Ho
 						return fmt.Errorf("replace SSH host key for %s: %w", hostname, err)
 					}
 				}
+				log.Printf("[SECURITY][hostkey_override] host=%s action=%s fingerprint=%s", hostname, action, mismatch.Presented.Fingerprint)
 				return nil
 			default:
 				mismatch.Reason = "invalid host key confirmation action"

@@ -25,8 +25,10 @@ func DecodedMsgToSSHClient(sshInfo string) (SSHClient, error) {
 	if err != nil {
 		return client, err
 	}
+	defer ZeroBytes(decoded)
 	err = json.Unmarshal(decoded, &client)
 	if err != nil {
+		client.ClearSecrets()
 		return client, err
 	}
 	normalizeSSHClientAddress(&client)
@@ -149,7 +151,16 @@ func (sclient *SSHClient) GenerateClient() error {
 	return sclient.GenerateClientContext(context.Background())
 }
 
+func (sclient *SSHClient) emitStage(stage, label string) {
+	if sclient != nil && sclient.OnStage != nil {
+		sclient.OnStage(stage, label)
+	}
+}
+
 func (sclient *SSHClient) GenerateClientContext(ctx context.Context) error {
+	// Wipe plaintext password, private key, passphrase, and proxy password from
+	// the SSHClient struct as soon as authentication finishes (success or error).
+	defer sclient.ClearSecrets()
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -165,25 +176,33 @@ func (sclient *SSHClient) GenerateClientContext(ctx context.Context) error {
 	normalizeSSHClientAddress(sclient)
 
 	if sclient.LoginType == 0 {
-		auth = append(auth, ssh.Password(sclient.Password))
+		passwordBytes := []byte(sclient.Password)
+		defer ZeroBytes(passwordBytes)
+		auth = append(auth, ssh.PasswordCallback(func() (string, error) {
+			return string(passwordBytes), nil
+		}))
 		auth = append(auth, ssh.KeyboardInteractive(
 			func(user, instruction string, questions []string, echos []bool) (answers []string, err error) {
 				answers = make([]string, len(questions))
 				for i := range questions {
-					answers[i] = sclient.Password
+					answers[i] = string(passwordBytes)
 				}
 				return answers, nil
 			},
 		))
 	} else {
 		var signer ssh.Signer
+		keyBytes := []byte(sclient.PrivateKey)
+		defer ZeroBytes(keyBytes)
 		if sclient.Passphrase != "" {
-			signer, err = ssh.ParsePrivateKeyWithPassphrase([]byte(sclient.PrivateKey), []byte(sclient.Passphrase))
+			passphraseBytes := []byte(sclient.Passphrase)
+			defer ZeroBytes(passphraseBytes)
+			signer, err = ssh.ParsePrivateKeyWithPassphrase(keyBytes, passphraseBytes)
 			if err != nil {
 				return fmt.Errorf("failed to parse private key with passphrase: %v", err)
 			}
 		} else {
-			signer, err = ssh.ParsePrivateKey([]byte(sclient.PrivateKey))
+			signer, err = ssh.ParsePrivateKey(keyBytes)
 			if err != nil {
 				return fmt.Errorf("failed to parse private key: %v", err)
 			}
@@ -222,9 +241,11 @@ func (sclient *SSHClient) GenerateClientContext(ctx context.Context) error {
 		if sclient.ProxyUser != "" {
 			proxyAuth = &proxy.Auth{User: sclient.ProxyUser, Password: sclient.ProxyPass}
 		}
+		sclient.emitStage("dns", "正在解析 DNS 并校验安全策略")
 		if _, err := ValidateEgressTarget(ctx, sclient.Hostname); err != nil {
 			return fmt.Errorf("blocked target host: %w", err)
 		}
+		sclient.emitStage("tcp", "正在经 SOCKS5 代理建立 TCP 通道")
 		dialer, err := proxy.SOCKS5("tcp", proxyAddr, proxyAuth, egressContextDialer{base: networkDialer})
 		if err != nil {
 			return fmt.Errorf("failed to create socks5 proxy: %v", err)
@@ -239,6 +260,7 @@ func (sclient *SSHClient) GenerateClientContext(ctx context.Context) error {
 		if err != nil {
 			return fmt.Errorf("failed to connect via proxy: %v", err)
 		}
+		sclient.emitStage("ssh", "正在进行 SSH 密钥协商与身份认证")
 		client, err := sshClientFromConnContext(ctx, conn, addr, clientConfig, sshConnectTimeout)
 		if err != nil {
 			return fmt.Errorf("failed to ssh handshake via proxy: %w", err)
@@ -247,10 +269,16 @@ func (sclient *SSHClient) GenerateClientContext(ctx context.Context) error {
 		return nil
 	}
 
+	sclient.emitStage("dns", "正在解析 DNS 并校验安全策略")
+	if _, err := ValidateEgressTarget(ctx, sclient.Hostname); err != nil {
+		return fmt.Errorf("failed to connect: %w", err)
+	}
+	sclient.emitStage("tcp", "正在建立 TCP/网络通道")
 	conn, err := DialEgressContext(ctx, networkDialer, "tcp", addr)
 	if err != nil {
 		return fmt.Errorf("failed to connect: %v", err)
 	}
+	sclient.emitStage("ssh", "正在进行 SSH 密钥协商与身份认证")
 	client, err := sshClientFromConnContext(ctx, conn, addr, clientConfig, sshConnectTimeout)
 	if err != nil {
 		return fmt.Errorf("failed to ssh handshake: %w", err)
@@ -298,6 +326,7 @@ func (sclient *SSHClient) InitTerminalContext(ctx context.Context, ws *websocket
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	sclient.emitStage("pty", "正在初始化远程 PTY 终端")
 	sshSession, err := sclient.Client.NewSession()
 	if err != nil {
 		log.Println(err)
@@ -342,6 +371,23 @@ func (sclient *SSHClient) Connect(ws *websocket.Conn, timeout time.Duration, clo
 	sclient.ConnectWithReader(ws, timeout, closeTip, ws.ReadMessage)
 }
 
+const defaultTerminalIdleTimeout = 30 * time.Minute
+
+func terminalIdleTimeout() time.Duration {
+	raw := strings.TrimSpace(os.Getenv("WEBSSH_IDLE_TIMEOUT_MINUTES"))
+	if raw == "" {
+		return defaultTerminalIdleTimeout
+	}
+	minutes, err := strconv.Atoi(raw)
+	if err != nil {
+		return defaultTerminalIdleTimeout
+	}
+	if minutes <= 0 {
+		return 0
+	}
+	return time.Duration(minutes) * time.Minute
+}
+
 // The same WebSocket reader is used during setup and the live terminal so early
 // keystrokes are preserved and browser disconnects can cancel pending setup.
 func (sclient *SSHClient) ConnectWithReader(ws *websocket.Conn, timeout time.Duration, closeTip string, readMessage func() (int, []byte, error)) {
@@ -363,11 +409,19 @@ func (sclient *SSHClient) ConnectWithReader(ws *websocket.Conn, timeout time.Dur
 		stopWebSocket stopReason = iota + 1
 		stopSSHSession
 		stopTimeout
+		stopIdleTimeout
 	)
 	stopCh := make(chan stopReason, 1)
 	signalStop := func(reason stopReason) {
 		select {
 		case stopCh <- reason:
+		default:
+		}
+	}
+	activityCh := make(chan struct{}, 1)
+	recordActivity := func() {
+		select {
+		case activityCh <- struct{}{}:
 		default:
 		}
 	}
@@ -389,6 +443,10 @@ func (sclient *SSHClient) ConnectWithReader(ws *websocket.Conn, timeout time.Dur
 			// so pages served before this change still work.
 			if messageType == websocket.TextMessage {
 				if len(p) == 4 && p[0] == 'p' && p[1] == 'i' && p[2] == 'n' && p[3] == 'g' {
+					// Bidirectional application-level Ping/Pong keep-alive:
+					// keeps Nginx/Cloudflare proxies alive and lets the browser
+					// detect silent dead sockets without resetting the idle timer.
+					_ = sclient.WriteWebSocketMessage(ws, websocket.TextMessage, []byte(`__WEBSSH_CONTROL__:{"type":"pong"}`))
 					continue
 				}
 				if len(p) >= 7 && p[0] == 'r' && p[1] == 'e' && p[2] == 's' && p[3] == 'i' && p[4] == 'z' && p[5] == 'e' && p[6] == ':' {
@@ -410,6 +468,7 @@ func (sclient *SSHClient) ConnectWithReader(ws *websocket.Conn, timeout time.Dur
 					continue
 				}
 			}
+			recordActivity()
 			err = writeAll(stdinPipe, p)
 			if err != nil {
 				signalStop(stopSSHSession)
@@ -438,18 +497,49 @@ func (sclient *SSHClient) ConnectWithReader(ws *websocket.Conn, timeout time.Dur
 	stopTimer := time.NewTimer(timeout)
 	defer stopTimer.Stop()
 
-	var reason stopReason
-	select {
-	case reason = <-stopCh:
-	case <-stopTimer.C:
-		reason = stopTimeout
+	idleDuration := terminalIdleTimeout()
+	var idleTimer *time.Timer
+	var idleCh <-chan time.Time
+	if idleDuration > 0 {
+		idleTimer = time.NewTimer(idleDuration)
+		defer idleTimer.Stop()
+		idleCh = idleTimer.C
 	}
-	if reason == stopTimeout {
+
+	var reason stopReason
+waitLoop:
+	for {
+		select {
+		case reason = <-stopCh:
+			break waitLoop
+		case <-stopTimer.C:
+			reason = stopTimeout
+			break waitLoop
+		case <-idleCh:
+			reason = stopIdleTimeout
+			break waitLoop
+		case <-activityCh:
+			if idleTimer != nil {
+				if !idleTimer.Stop() {
+					select {
+					case <-idleTimer.C:
+					default:
+					}
+				}
+				idleTimer.Reset(idleDuration)
+			}
+		}
+	}
+	if reason == stopTimeout || reason == stopIdleTimeout {
+		notice := closeTip
+		if reason == stopIdleTimeout {
+			notice = fmt.Sprintf("\r\n会话因超过 %d 分钟无操作已自动断开\r\n", int(idleDuration/time.Minute))
+		}
 		// The timeout path must not wait behind a stalled terminal-output write.
 		// The notice is best effort; closing the socket below is authoritative.
 		if writeMu.TryLock() {
 			_ = ws.SetWriteDeadline(time.Now().Add(time.Second))
-			_ = ws.WriteMessage(websocket.TextMessage, []byte(fmt.Sprintf("\033[33m%s\033[0m", closeTip)))
+			_ = ws.WriteMessage(websocket.TextMessage, []byte(fmt.Sprintf("\033[33m%s\033[0m", notice)))
 			writeMu.Unlock()
 		}
 	}

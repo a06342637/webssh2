@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"webssh/core"
 )
 
 const (
@@ -17,39 +18,8 @@ const (
 	hardRemoteDownloadMaxBytes    = int64(8 << 30)
 )
 
-var blockedRemoteCIDRs = mustParseRemoteCIDRs(
-	"100.64.0.0/10", // carrier-grade NAT and shared address space
-	"192.0.0.0/24",  // IETF protocol assignments
-	"192.0.2.0/24",  // documentation
-	"198.18.0.0/15", // benchmark networks
-	"198.51.100.0/24",
-	"203.0.113.0/24",
-	"240.0.0.0/4",   // reserved IPv4 space
-	"2001:db8::/32", // IPv6 documentation
-)
-
-func mustParseRemoteCIDRs(values ...string) []*net.IPNet {
-	networks := make([]*net.IPNet, 0, len(values))
-	for _, value := range values {
-		_, network, err := net.ParseCIDR(value)
-		if err != nil {
-			panic(err)
-		}
-		networks = append(networks, network)
-	}
-	return networks
-}
-
 func remoteIPBlocked(ip net.IP) bool {
-	if ip == nil || !ip.IsGlobalUnicast() || ip.IsPrivate() {
-		return true
-	}
-	for _, network := range blockedRemoteCIDRs {
-		if network.Contains(ip) {
-			return true
-		}
-	}
-	return false
+	return core.IsBlockedPrivateIP(ip)
 }
 
 func remoteDownloadMaxBytes() int64 {

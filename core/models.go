@@ -30,7 +30,8 @@ func (wc *WriteCounter) Write(p []byte) (int, error) {
 
 const (
 	wsOutputCoalesceWindow = 4 * time.Millisecond
-	wsOutputCoalesceBytes  = 4 << 10
+	wsOutputCoalesceBytes  = 8 << 10
+	wsOutputMaxFrameBytes  = 32 << 10
 )
 
 type wsOutput struct {
@@ -53,7 +54,45 @@ func (w *wsOutput) writeFrame(data []byte) error {
 	}
 	// SSH is a byte stream. Binary WebSocket frames avoid UTF-8 validation,
 	// preserve multibyte characters split across reads and reduce output copies.
-	return w.ws.WriteMessage(websocket.BinaryMessage, data)
+	// Slice large bursts into bounded frames so high-throughput commands (cat, top)
+	// stream smoothly without stalling the browser main thread.
+	for len(data) > 0 {
+		n := len(data)
+		if n > wsOutputMaxFrameBytes {
+			n = wsOutputMaxFrameBytes
+		}
+		if err := w.ws.WriteMessage(websocket.BinaryMessage, data[:n]); err != nil {
+			return err
+		}
+		data = data[n:]
+	}
+	return nil
+}
+
+var wsOutputBufPool = sync.Pool{
+	New: func() any {
+		b := make([]byte, 0, wsOutputCoalesceBytes)
+		return &b
+	},
+}
+
+func acquireWsOutputBuf(minCap int) *[]byte {
+	bp := wsOutputBufPool.Get().(*[]byte)
+	if cap(*bp) < minCap {
+		b := make([]byte, 0, minCap)
+		*bp = b
+	} else {
+		*bp = (*bp)[:0]
+	}
+	return bp
+}
+
+func releaseWsOutputBuf(bp *[]byte) {
+	if bp == nil || cap(*bp) > wsOutputMaxFrameBytes*2 {
+		return
+	}
+	*bp = (*bp)[:0]
+	wsOutputBufPool.Put(bp)
 }
 
 func (w *wsOutput) Flush() error {
@@ -67,12 +106,13 @@ func (w *wsOutput) Flush() error {
 		w.bufMu.Unlock()
 		return err
 	}
-	chunk := make([]byte, len(w.buf))
-	copy(chunk, w.buf)
+	bp := acquireWsOutputBuf(len(w.buf))
+	*bp = append(*bp, w.buf...)
 	w.buf = w.buf[:0]
 	w.bufMu.Unlock()
 
-	err := w.writeFrame(chunk)
+	err := w.writeFrame(*bp)
+	releaseWsOutputBuf(bp)
 	if err != nil {
 		w.bufMu.Lock()
 		w.lastErr = err
@@ -108,11 +148,13 @@ func (w *wsOutput) Write(p []byte) (int, error) {
 			w.timer.Stop()
 			w.timer = nil
 		}
-		chunk := make([]byte, len(w.buf))
-		copy(chunk, w.buf)
+		bp := acquireWsOutputBuf(len(w.buf))
+		*bp = append(*bp, w.buf...)
 		w.buf = w.buf[:0]
 		w.bufMu.Unlock()
-		if err := w.writeFrame(chunk); err != nil {
+		err := w.writeFrame(*bp)
+		releaseWsOutputBuf(bp)
+		if err != nil {
 			w.bufMu.Lock()
 			w.lastErr = err
 			w.bufMu.Unlock()
@@ -150,6 +192,7 @@ type SSHClient struct {
 	Session            *ssh.Session
 	wsWriteMu          *sync.Mutex
 	wsOut              *wsOutput
+	OnStage            func(stage, label string) `json:"-"`
 	closeOnce          *sync.Once
 }
 
@@ -159,6 +202,24 @@ func NewSSHClient() SSHClient {
 	client.wsWriteMu = &sync.Mutex{}
 	client.closeOnce = &sync.Once{}
 	return client
+}
+
+// ZeroBytes overwrites sensitive byte slices (passwords, private keys,
+// passphrases, decoded credential JSON) so secrets do not linger in memory.
+func ZeroBytes(b []byte) {
+	clear(b)
+}
+
+// ClearSecrets wipes credential fields from SSHClient after authentication
+// completes or when the connection closes.
+func (sclient *SSHClient) ClearSecrets() {
+	if sclient == nil {
+		return
+	}
+	sclient.Password = ""
+	sclient.PrivateKey = ""
+	sclient.Passphrase = ""
+	sclient.ProxyPass = ""
 }
 
 func (sclient *SSHClient) Close() {
@@ -186,5 +247,6 @@ func (sclient *SSHClient) Close() {
 		if sclient.Sftp != nil {
 			_ = sclient.Sftp.Close()
 		}
+		sclient.ClearSecrets()
 	})
 }

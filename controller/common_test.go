@@ -20,7 +20,7 @@ func TestWebsocketOriginAllowed(t *testing.T) {
 		xfp    string
 		want   bool
 	}{
-		{name: "no origin non-browser client", host: "webssh.example", want: true},
+		{name: "no origin rejected by default", host: "webssh.example", want: false},
 		{name: "same host HTTPS", host: "webssh.example", origin: "https://webssh.example", xfp: "https", want: true},
 		{name: "same host scheme mismatch", host: "webssh.example", origin: "https://webssh.example", want: false},
 		{name: "same host with port", host: "webssh.example:8008", origin: "http://webssh.example:8008", want: true},

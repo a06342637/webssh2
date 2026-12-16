@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"net"
+	"net/http"
 	"net/http/httptest"
 	"strconv"
 	"strings"
@@ -242,7 +243,7 @@ func dialTerminalWithTimeout(t *testing.T, server *fakeSSHServer, query string, 
 	if query != "" {
 		wsURL += "?" + query
 	}
-	conn, _, err := websocket.DefaultDialer.Dial(wsURL, nil)
+	conn, _, err := websocket.DefaultDialer.Dial(wsURL, http.Header{"Origin": {httpServer.URL}})
 	if err != nil {
 		t.Fatalf("dial %s: %v", wsURL, err)
 	}
@@ -277,7 +278,7 @@ func TestTerminalPreservesInputSentBeforeSetupCompletes(t *testing.T) {
 	router.GET("/term", func(c *gin.Context) { defer close(finished); TermWs(c, time.Minute) })
 	httpServer := httptest.NewServer(router)
 	defer httpServer.Close()
-	conn, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(httpServer.URL, "http")+"/term", nil)
+	conn, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(httpServer.URL, "http")+"/term", http.Header{"Origin": {httpServer.URL}})
 	if err != nil {
 		t.Fatal(err)
 	}

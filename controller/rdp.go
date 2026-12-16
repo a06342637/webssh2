@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/http"
 	"os"
 	"strconv"
 	"strings"
@@ -77,6 +78,7 @@ func sealRDPCredential(payload rdpCredential) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	defer core.ZeroBytes(plaintext)
 	block, err := aes.NewCipher(key)
 	if err != nil {
 		return "", err
@@ -132,6 +134,7 @@ func openRDPCredential(encoded string, clientIP string, trustScope string, now t
 	if err != nil {
 		return nil, fmt.Errorf("RDP 连接凭证无效")
 	}
+	defer core.ZeroBytes(plaintext)
 	var credential rdpCredential
 	if err := json.Unmarshal(plaintext, &credential); err != nil {
 		return nil, fmt.Errorf("RDP 连接凭证无效")
@@ -240,6 +243,14 @@ func CreateRDPSession(c *gin.Context) *ResponseBody {
 
 // RdpWs 处理 RDCleanPath 握手并把连接转成透明管道。
 func RdpWs(c *gin.Context) {
+	releaseTunnel, ok := AcquireActiveTunnelSlot(requestIP(c))
+	if !ok {
+		c.Header("Retry-After", "5")
+		c.AbortWithStatusJSON(http.StatusTooManyRequests, ResponseBody{Msg: "当前 IP 活跃隧道连接数已达上限，请关闭闲置会话后重试"})
+		return
+	}
+	defer releaseTunnel()
+
 	release, ok := acquireRDPSlot(c)
 	if !ok {
 		return
@@ -299,6 +310,7 @@ func RdpWs(c *gin.Context) {
 	ctx := c.Request.Context()
 	dialer := &core.RDPDialer{Relay: &credential.Relay, TrustScope: credential.TrustScope}
 	handshake, err := core.PerformRDPHandshake(ctx, dialer, credential.Host, credential.Port, request.X224ConnectionPDU)
+	credential.Relay.ClearSecrets()
 	if err != nil {
 		fmt.Println("rdp handshake error:", err)
 		writeRDPError(wsConn, core.RDCleanPathErrorNegotiation, 502)
@@ -358,10 +370,26 @@ func writeRDPAll(w io.Writer, payload []byte) error {
 	return nil
 }
 
+func rdpIdleTimeout() time.Duration {
+	raw := strings.TrimSpace(os.Getenv("WEBSSH_IDLE_TIMEOUT_MINUTES"))
+	if raw == "" {
+		return 30 * time.Minute
+	}
+	minutes, err := strconv.Atoi(raw)
+	if err != nil {
+		return 30 * time.Minute
+	}
+	if minutes <= 0 {
+		return 0
+	}
+	return time.Duration(minutes) * time.Minute
+}
+
 // relayRDPTraffic 在 WebSocket 与 TLS 连接之间做双向透明转发。
 // 这里刻意不做任何缓冲合并：RDP 是交互协议，攒包会直接变成手感上的延迟。
 func relayRDPTraffic(wsConn *websocket.Conn, handshake *core.RDPHandshake) {
 	wsConn.SetReadLimit(websocketRDPFrameLimit)
+	idleTimeout := rdpIdleTimeout()
 
 	var writeMu sync.Mutex
 	done := make(chan struct{})
@@ -405,6 +433,9 @@ func relayRDPTraffic(wsConn *websocket.Conn, handshake *core.RDPHandshake) {
 		defer workers.Done()
 		defer stop()
 		for {
+			if idleTimeout > 0 {
+				_ = wsConn.SetReadDeadline(time.Now().Add(idleTimeout))
+			}
 			messageType, payload, err := wsConn.ReadMessage()
 			if err != nil {
 				rdpDebugf("relay: ws read ended: %v", err)

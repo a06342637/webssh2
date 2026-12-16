@@ -42,7 +42,45 @@ type terminalHostKeyMismatchMessage struct {
 }
 
 type terminalControlMessage struct {
-	Type string `json:"type"`
+	Type    string `json:"type"`
+	Stage   string `json:"stage,omitempty"`
+	Label   string `json:"label,omitempty"`
+	Code    string `json:"code,omitempty"`
+	Title   string `json:"title,omitempty"`
+	Hint    string `json:"hint,omitempty"`
+	Message string `json:"message,omitempty"`
+}
+
+func writeTerminalStageMessage(sshClient *core.SSHClient, wsConn interface {
+	WriteMessage(messageType int, data []byte) error
+}, stage, label string) error {
+	payload, err := json.Marshal(terminalControlMessage{Type: "connection-stage", Stage: stage, Label: label})
+	if err != nil {
+		return err
+	}
+	if clientWS, ok := wsConn.(*websocket.Conn); ok {
+		return sshClient.WriteWebSocketMessage(clientWS, websocket.TextMessage, append([]byte(terminalControlPrefix), payload...))
+	}
+	return wsConn.WriteMessage(websocket.TextMessage, append([]byte(terminalControlPrefix), payload...))
+}
+
+func writeTerminalDiagnosisMessage(sshClient *core.SSHClient, wsConn interface {
+	WriteMessage(messageType int, data []byte) error
+}, diag core.ConnectionErrorDiagnosis) error {
+	payload, err := json.Marshal(terminalControlMessage{
+		Type:    "connection-diagnosis",
+		Code:    diag.Code,
+		Title:   diag.Title,
+		Hint:    diag.Hint,
+		Message: diag.Message,
+	})
+	if err != nil {
+		return err
+	}
+	if clientWS, ok := wsConn.(*websocket.Conn); ok {
+		return sshClient.WriteWebSocketMessage(clientWS, websocket.TextMessage, append([]byte(terminalControlPrefix), payload...))
+	}
+	return wsConn.WriteMessage(websocket.TextMessage, append([]byte(terminalControlPrefix), payload...))
 }
 
 func writeTerminalControlMessage(sshClient *core.SSHClient, wsConn interface {
@@ -93,6 +131,19 @@ func TermWs(c *gin.Context, timeout time.Duration) *ResponseBody {
 		return &responseBody
 	}
 	defer wsConn.Close()
+	releaseTunnel, ok := AcquireActiveTunnelSlot(requestIP(c))
+	if !ok {
+		payload, _ := json.Marshal(struct {
+			Type    string `json:"type"`
+			Message string `json:"message"`
+		}{Type: "connection-error", Message: "当前 IP 活跃隧道连接数已达上限（默认 10 个），请关闭闲置标签后重试"})
+		_ = wsConn.SetWriteDeadline(time.Now().Add(5 * time.Second))
+		_ = wsConn.WriteMessage(websocket.TextMessage, append([]byte(terminalControlPrefix), payload...))
+		responseBody.Msg = "active tunnel quota exceeded"
+		return &responseBody
+	}
+	defer releaseTunnel()
+
 	release, err := acquireTerminalSlot(requestIP(c))
 	if err != nil {
 		// Browsers cannot read the body of a rejected WebSocket upgrade.
@@ -163,6 +214,7 @@ func TermWs(c *gin.Context, timeout time.Duration) *ResponseBody {
 	defer unregisterCloser()
 
 	sshInfo := string(initMsg)
+	core.ZeroBytes(initMsg)
 	sshClient, err := decodeSSHClient(c, sshInfo)
 	if err != nil {
 		wsConn.WriteMessage(1, []byte("\033[31mSSH info parse error: "+err.Error()+"\033[0m"))
@@ -171,12 +223,16 @@ func TermWs(c *gin.Context, timeout time.Duration) *ResponseBody {
 		responseBody.Msg = err.Error()
 		return &responseBody
 	}
+	sshClient.OnStage = func(stage, label string) {
+		_ = writeTerminalStageMessage(&sshClient, wsConn, stage, label)
+	}
 	err = sshClient.GenerateClientContext(setupCtx)
 	if err != nil {
 		var mismatch *core.HostKeyMismatchError
 		if errors.As(err, &mismatch) {
 			_ = writeHostKeyMismatchMessage(wsConn, sshClient, mismatch)
 		} else {
+			_ = writeTerminalDiagnosisMessage(&sshClient, wsConn, core.DiagnoseConnectionError(err))
 			wsConn.WriteMessage(1, []byte("\033[31m"+err.Error()+"\033[0m"))
 		}
 		wsConn.Close()
