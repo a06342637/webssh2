@@ -932,9 +932,15 @@ function createSession(hostname, port, username, sshInfo, opts) {
     var t = new Terminal({
         cursorBlink: true, cursorStyle: 'bar',
         fontSize: savedFont,
+        lineHeight: 1.28,
+        letterSpacing: 0.2,
         fontFamily: "'WebSSH JetBrains Mono','JetBrains Mono','Fira Code','Cascadia Code',Consolas,monospace",
         theme: termTheme,
-        allowTransparency: true, scrollback: 10000
+        allowTransparency: true, scrollback: 10000,
+        smoothScrollDuration: 100,
+        scrollSensitivity: 1.5,
+        fastScrollModifier: 'alt',
+        fastScrollSensitivity: 5
     });
     var fa = new FitAddon.FitAddon();
     t.loadAddon(fa);
@@ -1138,9 +1144,19 @@ function renderTabs() {
         var dotTitle = dotCls === 'is-connected' ? '在线' : (dotCls === 'is-connecting' ? '连接/重连中' : '已断开');
         var stateLabel = state === 'disconnected' ? (s._autoReconnectTimer ? '重连中' : '已断开') : (state === 'connecting' ? '连接中' : '');
         var stateBadge = stateLabel ? '<span class="ssh-state-label" role="status">' + stateLabel + '</span>' : '';
-        return '<div class="' + cls + ' ssh-' + state + '" onclick="switchTab(' + i + ',true)">' +
+        var latBadge = '';
+        if (state === 'connected' && typeof s._latencyMs === 'number') {
+            var latCls = s._latencyMs > 200 ? ' bad' : (s._latencyMs > 80 ? ' warn' : '');
+            latBadge = '<span class="tab-latency' + latCls + '" title="实时往返延迟">' + s._latencyMs + 'ms</span>';
+        }
+        var lowerHost = String(s.hostname || '').toLowerCase();
+        var envCls = /prod|prd|online|master|db/.test(lowerHost) ? ' env-prod' : (/test|dev|stage|staging|local|qa/.test(lowerHost) ? ' env-test' : '');
+        return '<div class="' + cls + ' ssh-' + state + envCls + '" onclick="switchTab(' + i + ',true)">' +
             '<span class="tab-main"><span class="tab-status-dot ' + dotCls + '" title="' + dotTitle + '" aria-hidden="true"></span><span class="tab-ip" ondblclick="event.stopPropagation();copyIP(sessions[' + i + '].hostname)" title="单击切换标签 (Alt+' + (i + 1) + ')，双击复制 IP">' + esc(formatHostForInput(s.hostname)) + '</span>' +
+            latBadge +
             stateBadge +
+            '<button class="tab-clone" onclick="event.stopPropagation();cloneSessionTab(' + i + ')" title="一键克隆当前会话" aria-label="克隆会话">' +
+            '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="11" height="11"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 01-2-2V4a2 2 0 012-2h9a2 2 0 012 2v1"/></svg></button>' +
             '<button class="tab-info" onclick="event.stopPropagation();openServerInfoModal(' + i + ')" title="服务器详情">' +
             '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><line x1="12" y1="10" x2="12" y2="16"/><circle cx="12" cy="7" r="1"/></svg></button></span>' +
             '<button class="tab-close" onclick="event.stopPropagation();closeTab(' + i + ')">' +
@@ -1813,6 +1829,8 @@ function connectSession(session) {
             updateHostKeyMismatchModalForActive();
             showToast(session.hostname + ' 连接成功', 'success');
             maybeShowFirstServerInfoGuide(session);
+            session._lastPingSentAt = Date.now();
+            try { ws.send('ping'); } catch (e) { }
             session.heartbeat = setInterval(function () {
                 if (!isCurrentConnection() || session.ws !== ws || ws.readyState !== 1) return;
                 if (session._lastPongAt && Date.now() - session._lastPongAt > SSH_HEARTBEAT_STALE_MS) {
@@ -1820,6 +1838,7 @@ function connectSession(session) {
                     try { ws.close(); } catch (e) { }
                     return;
                 }
+                session._lastPingSentAt = Date.now();
                 try { ws.send('ping'); } catch (e) { }
             }, SSH_HEARTBEAT_INTERVAL_MS);
             startTopbarMetricsPolling(session);
@@ -1829,7 +1848,7 @@ function connectSession(session) {
             }
             syncTermSize(session, true);
             if (sessions[activeIdx] === session && session.term) {
-                try { session.term.focus(); } catch (e) { }
+                try { session.term.scrollToBottom(); session.term.focus(); } catch (e) { }
             }
             handleRemoteEditorsSessionConnected(session);
             scheduleSftpWarmup(session);
@@ -1857,6 +1876,10 @@ function connectSession(session) {
             var isText = typeof e.data === 'string';
             var controlMessage = isText ? parseTerminalControlMessage(e.data) : null;
             if (controlMessage && controlMessage.type === 'pong') {
+                if (session._lastPingSentAt) {
+                    session._latencyMs = Math.max(1, Date.now() - session._lastPingSentAt);
+                    renderTabs();
+                }
                 return;
             }
             if (controlMessage && controlMessage.type === 'connection-stage') {
@@ -1934,6 +1957,26 @@ function connectSession(session) {
             var wasConnected = session._connected;
             session._connected = false;
             session.ws = null;
+            var silentSelfHeal = wasConnected && !session._manualDisconnect && sessions.indexOf(session) !== -1 && (session._autoReconnectAttempts || 0) === 0;
+            if (silentSelfHeal) {
+                session._connectionState = 'connecting';
+                session._connStage = 'ws';
+                session._connStageLabel = '网络瞬断，正在静默自愈重连…';
+                session._autoReconnectAttempts = 1;
+                session._bannerDismissed = false;
+                renderTabs();
+                renderTermConnBanner(session);
+                if (session.hostKeyDecision) clearHostKeyDecision(session);
+                stopServerInfoNetStream(session);
+                cancelSessionSftpRequests(session, false, true);
+                handleRemoteEditorsSessionDisconnected(session);
+                session._autoReconnectTimer = setTimeout(function () {
+                    session._autoReconnectTimer = null;
+                    if (sessions.indexOf(session) === -1 || session._connected || session._manualDisconnect) return;
+                    startSessionConnection(session);
+                }, 1200);
+                return;
+            }
             showSshDisconnected(session);
             if (wasConnected && session.hostKeyDecision) clearHostKeyDecision(session);
             stopServerInfoNetStream(session);
@@ -2106,6 +2149,11 @@ function closeTab(idx) {
     disposeTerminalRenderer(s);
     if (s.term) s.term.dispose();
     if (s.termDiv) s.termDiv.remove();
+    // Wipe in-memory credentials when closing a tab so nothing lingers in JS heap.
+    s.sshInfo = '';
+    s.password = '';
+    s.privateKey = '';
+    s.passphrase = '';
     sessions.splice(idx, 1);
 
     if (sessions.length === 0) {
@@ -11514,4 +11562,517 @@ if (categoryNameEl) categoryNameEl.addEventListener('keydown', function (e) {
             }
         });
     });
+})();
+
+// Prewarm WebGL renderer script during idle time on the login screen so
+// clicking Connect renders the terminal with zero lazy-load stall.
+(function () {
+    var prewarmRenderer = function () {
+        if (typeof loadScriptOnce === 'function') {
+            loadScriptOnce('/static/vendor/xterm/xterm-addon-webgl.min.js?v=0.16.0').catch(function () { });
+        }
+    };
+    if (typeof requestIdleCallback === 'function') requestIdleCallback(prewarmRenderer, { timeout: 2500 });
+    else setTimeout(prewarmRenderer, 1200);
+})();
+
+// ==================== Command Palette (Ctrl+K / Cmd+K), Esc Focus Return & SFTP Keyboard Navigation ====================
+(function () {
+    var paletteOpen = false;
+    var paletteItems = [];
+    var paletteIndex = 0;
+
+    function focusActiveTerminal() {
+        var active = typeof getActiveSession === 'function' ? getActiveSession() : null;
+        if (!active) return;
+        requestAnimationFrame(function () {
+            try {
+                if (active.kind === 'rdp' && active.canvas) active.canvas.focus();
+                else if (active.term) active.term.focus();
+            } catch (e) { }
+        });
+    }
+
+    function buildPaletteCommands() {
+        var items = [
+            { label: '新建连接标签', hint: 'New Tab', run: function () { if (typeof showAddTab === 'function') showAddTab(); } },
+            { label: '打开 / 关闭 SFTP 文件管理', hint: 'SFTP', run: function () { if (typeof toggleSftp === 'function') toggleSftp(); } },
+            { label: '打开 / 关闭脚本书签抽屉', hint: 'Scripts', run: function () { if (typeof toggleScriptDrawer === 'function') toggleScriptDrawer(); } },
+            { label: '一键清屏', hint: 'Ctrl+Shift+L', run: function () { if (typeof termClear === 'function') termClear(); focusActiveTerminal(); } },
+            { label: '重新连接当前会话', hint: 'Reconnect', run: function () { if (typeof reconnectTab === 'function') reconnectTab(); } },
+            { label: '查看当前服务器详情', hint: 'SysInfo', run: function () { if (typeof openServerInfoModal === 'function' && activeIdx >= 0) openServerInfoModal(activeIdx); } },
+            { label: '放大终端字体', hint: 'Font +', run: function () { if (typeof changeFontSize === 'function') changeFontSize(1); focusActiveTerminal(); } },
+            { label: '缩小终端字体', hint: 'Font -', run: function () { if (typeof changeFontSize === 'function') changeFontSize(-1); focusActiveTerminal(); } },
+            { label: '切换明暗主题', hint: 'Theme', run: function () { if (typeof cycleTheme === 'function') cycleTheme(); focusActiveTerminal(); } },
+            { label: '打开系统设置', hint: 'Settings', run: function () { if (typeof toggleSettings === 'function') toggleSettings(); } }
+        ];
+        if (Array.isArray(sessions) && sessions.length > 0) {
+            sessions.forEach(function (s, idx) {
+                items.push({
+                    label: '切换到标签 ' + (idx + 1) + ' · ' + (s.hostname || '会话'),
+                    hint: idx < 9 ? 'Alt+' + (idx + 1) : '',
+                    run: function () { if (typeof switchTab === 'function') switchTab(idx, true); }
+                });
+            });
+        }
+        return items;
+    }
+
+    function renderPaletteList(query) {
+        var list = document.getElementById('cmdPaletteList');
+        if (!list) return;
+        var q = String(query || '').trim().toLowerCase();
+        var all = buildPaletteCommands();
+        paletteItems = q ? all.filter(function (it) {
+            return (it.label + ' ' + (it.hint || '')).toLowerCase().indexOf(q) !== -1;
+        }) : all;
+        if (paletteIndex >= paletteItems.length) paletteIndex = 0;
+        if (!paletteItems.length) {
+            list.innerHTML = '<div class="cmd-palette-empty">没有匹配的快捷命令</div>';
+            return;
+        }
+        list.innerHTML = paletteItems.map(function (it, idx) {
+            return '<div class="cmd-palette-item' + (idx === paletteIndex ? ' active' : '') + '" role="option" data-palette-idx="' + idx + '">' +
+                '<span>' + esc(it.label) + '</span>' +
+                (it.hint ? '<span class="cmd-palette-item-hint">' + esc(it.hint) + '</span>' : '') +
+                '</div>';
+        }).join('');
+        var activeEl = list.querySelector('.cmd-palette-item.active');
+        if (activeEl && activeEl.scrollIntoView) activeEl.scrollIntoView({ block: 'nearest' });
+    }
+
+    function openCommandPalette() {
+        var modal = document.getElementById('cmdPaletteModal');
+        var input = document.getElementById('cmdPaletteInput');
+        if (!modal || !input) return;
+        paletteOpen = true;
+        paletteIndex = 0;
+        input.value = '';
+        renderPaletteList('');
+        modal.classList.add('show');
+        requestAnimationFrame(function () { input.focus(); });
+    }
+
+    function closeCommandPalette(restoreFocus) {
+        var modal = document.getElementById('cmdPaletteModal');
+        if (!modal) return;
+        paletteOpen = false;
+        modal.classList.remove('show');
+        if (restoreFocus !== false) focusActiveTerminal();
+    }
+
+    function executePaletteIndex(idx) {
+        var item = paletteItems[idx];
+        closeCommandPalette(false);
+        if (item && typeof item.run === 'function') item.run();
+    }
+
+    window.openCommandPalette = openCommandPalette;
+    window.closeCommandPalette = closeCommandPalette;
+
+    var paletteModal = document.getElementById('cmdPaletteModal');
+    var paletteInput = document.getElementById('cmdPaletteInput');
+    var paletteList = document.getElementById('cmdPaletteList');
+    if (paletteModal) {
+        paletteModal.addEventListener('click', function (e) {
+            if (e.target === paletteModal) closeCommandPalette(true);
+        });
+    }
+    if (paletteInput) {
+        paletteInput.addEventListener('input', function () {
+            paletteIndex = 0;
+            renderPaletteList(paletteInput.value);
+        });
+        paletteInput.addEventListener('keydown', function (e) {
+            if (e.key === 'Escape') { e.preventDefault(); closeCommandPalette(true); return; }
+            if (e.key === 'ArrowDown') {
+                e.preventDefault();
+                if (paletteItems.length) { paletteIndex = (paletteIndex + 1) % paletteItems.length; renderPaletteList(paletteInput.value); }
+                return;
+            }
+            if (e.key === 'ArrowUp') {
+                e.preventDefault();
+                if (paletteItems.length) { paletteIndex = (paletteIndex - 1 + paletteItems.length) % paletteItems.length; renderPaletteList(paletteInput.value); }
+                return;
+            }
+            if (e.key === 'Enter') {
+                e.preventDefault();
+                executePaletteIndex(paletteIndex);
+            }
+        });
+    }
+    if (paletteList) {
+        paletteList.addEventListener('click', function (e) {
+            var itemEl = e.target && e.target.closest ? e.target.closest('[data-palette-idx]') : null;
+            if (!itemEl) return;
+            executePaletteIndex(parseInt(itemEl.dataset.paletteIdx, 10) || 0);
+        });
+    }
+
+    // SFTP keyboard navigation (Up/Down/Enter/Backspace) when SFTP panel is open
+    function handleSftpKeyboardNav(event) {
+        var sftpPanel = document.getElementById('sftpPanel');
+        var sftpBody = document.getElementById('sftpBody');
+        if (!sftpPanel || !sftpPanel.classList.contains('open') || !sftpBody) return false;
+        var activeEl = document.activeElement;
+        if (activeEl && (activeEl.id === 'sftpPath' || activeEl.id === 'sftpSearchInput' || (activeEl.classList && activeEl.classList.contains('xterm-helper-textarea')))) {
+            return false;
+        }
+        var rows = Array.prototype.slice.call(sftpBody.querySelectorAll('.sftp-row'));
+        if (!rows.length && event.key !== 'Backspace') return false;
+        var cur = rows.findIndex(function (r) { return r.classList.contains('kb-active'); });
+        if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+            event.preventDefault();
+            if (cur >= 0) rows[cur].classList.remove('kb-active');
+            var next = event.key === 'ArrowDown'
+                ? (cur < 0 ? 0 : (cur + 1) % rows.length)
+                : (cur <= 0 ? rows.length - 1 : cur - 1);
+            rows[next].classList.add('kb-active');
+            rows[next].scrollIntoView({ block: 'nearest' });
+            return true;
+        }
+        if (event.key === 'Enter' && cur >= 0 && rows[cur]) {
+            event.preventDefault();
+            if (typeof handleSftpRowClick === 'function') handleSftpRowClick(rows[cur]);
+            return true;
+        }
+        if (event.key === 'Backspace') {
+            event.preventDefault();
+            if (typeof sftpUp === 'function') sftpUp();
+            return true;
+        }
+        return false;
+    }
+
+    window.addEventListener('keydown', function (event) {
+        if (event.isComposing) return;
+        var mod = (event.ctrlKey && !event.metaKey) || (event.metaKey && !event.ctrlKey);
+        var key = String(event.key || '').toLowerCase();
+
+        // Ctrl+K / Cmd+K: toggle command palette
+        if (mod && !event.altKey && !event.shiftKey && key === 'k') {
+            event.preventDefault();
+            event.stopPropagation();
+            if (paletteOpen) closeCommandPalette(true);
+            else openCommandPalette();
+            return;
+        }
+
+        // Ctrl+Shift+L: quick clear terminal
+        if (mod && event.shiftKey && !event.altKey && key === 'l') {
+            var tv = document.getElementById('terminalView');
+            if (tv && tv.classList.contains('active') && typeof termClear === 'function') {
+                event.preventDefault();
+                termClear();
+                focusActiveTerminal();
+            }
+            return;
+        }
+
+        // Global Esc: close open command palette / overlays / drawers & return focus to terminal
+        if (event.key === 'Escape') {
+            if (paletteOpen) { event.preventDefault(); closeCommandPalette(true); return; }
+            var ctxMenu = document.getElementById('ctxMenu');
+            if (ctxMenu && ctxMenu.classList.contains('show')) { ctxMenu.classList.remove('show'); focusActiveTerminal(); return; }
+            var sftpPanel = document.getElementById('sftpPanel');
+            if (sftpPanel && sftpPanel.classList.contains('open')) {
+                event.preventDefault();
+                if (typeof hideSftpPanel === 'function') hideSftpPanel();
+                focusActiveTerminal();
+                return;
+            }
+            var scriptDrawer = document.getElementById('scriptDrawer');
+            if (scriptDrawer && scriptDrawer.classList.contains('open')) {
+                event.preventDefault();
+                scriptDrawer.classList.remove('open');
+                focusActiveTerminal();
+                return;
+            }
+            return;
+        }
+
+        handleSftpKeyboardNav(event);
+    }, true);
+})();
+
+// ==================== Clone Session & Multiline Paste Safety Guard (v0.6.8) ====================
+function cloneSessionTab(idx) {
+    var src = (typeof idx === 'number' && idx >= 0) ? sessions[idx] : getActiveSession();
+    if (!src || src.kind === 'rdp' || !src.sshInfo) return;
+    if (!ensureGatewayAccount()) return;
+    var cloned = createSession(src.hostname, src.port, src.username, src.sshInfo, { authType: src.authType || 'password' });
+    showView('terminalView');
+    switchTab(sessions.length - 1, true);
+    startSessionConnection(cloned);
+    showToast('已克隆会话 ' + src.hostname, 'info');
+}
+
+var _pendingPasteGuardCallback = null;
+
+function openPasteGuardModal(text, onConfirm) {
+    var modal = document.getElementById('pasteGuardModal');
+    var preview = document.getElementById('pasteGuardPreview');
+    var desc = document.getElementById('pasteGuardDesc');
+    if (!modal || !preview) {
+        if (typeof onConfirm === 'function') onConfirm(text);
+        return;
+    }
+    var lines = String(text || '').split(/\r?\n/).length;
+    if (desc) desc.textContent = '检测到剪贴板包含 ' + lines + ' 行内容，直接粘贴可能导致多条命令立即执行，请核对后再确认：';
+    preview.textContent = String(text || '').slice(0, 4000);
+    _pendingPasteGuardCallback = function () { if (typeof onConfirm === 'function') onConfirm(text); };
+    modal.classList.add('show');
+}
+
+function closePasteGuardModal() {
+    var modal = document.getElementById('pasteGuardModal');
+    if (modal) modal.classList.remove('show');
+    _pendingPasteGuardCallback = null;
+}
+
+function confirmPasteGuard() {
+    var cb = _pendingPasteGuardCallback;
+    closePasteGuardModal();
+    if (typeof cb === 'function') cb();
+}
+
+(function () {
+    var pasteModal = document.getElementById('pasteGuardModal');
+    if (pasteModal) {
+        pasteModal.addEventListener('click', function (e) {
+            if (e.target === pasteModal) closePasteGuardModal();
+        });
+    }
+    if (typeof window.termPaste === 'function') {
+        var originalTermPaste = window.termPaste;
+        window.termPaste = function () {
+            var active = typeof getActiveSession === 'function' ? getActiveSession() : null;
+            if (!active || active.kind === 'rdp' || !navigator.clipboard || typeof navigator.clipboard.readText !== 'function') {
+                return originalTermPaste.apply(this, arguments);
+            }
+            var targetSession = active;
+            var targetGen = targetSession._connectGeneration || 0;
+            navigator.clipboard.readText().then(function (text) {
+                if (!text || (targetSession._connectGeneration || 0) !== targetGen) return;
+                if (/\r?\n/.test(text.trim())) {
+                    openPasteGuardModal(text, function (confirmedText) {
+                        if ((targetSession._connectGeneration || 0) !== targetGen) return;
+                        sendCommandToSession(targetSession, confirmedText);
+                        if (targetSession.term) try { targetSession.term.focus(); } catch (e) { }
+                    });
+                    return;
+                }
+                sendTerminalInput(targetSession, text);
+                if (targetSession.term) try { targetSession.term.focus(); } catch (e) { }
+            }).catch(function () {
+                originalTermPaste.apply(window, arguments);
+            });
+        };
+    }
+})();
+
+// ==================== v0.7.0 Zen Mode, 2px Ribbon, Danger Guard, Scroll Pill & Privacy Mask ====================
+function toggleZenMode() {
+    var active = document.body.classList.toggle('zen-mode');
+    var pill = document.getElementById('zenExitPill');
+    if (pill) pill.hidden = !active;
+    var s = typeof getActiveSession === 'function' ? getActiveSession() : null;
+    if (s && s.kind !== 'rdp') {
+        scheduleTermSizeSync(s, 30);
+        if (s.term) try { s.term.focus(); } catch (e) { }
+    }
+    showToast(active ? '已进入禅模式（Ctrl+Shift+Z 或 Esc 退出）' : '已退出禅模式', 'info');
+}
+
+function updateTermTopRibbon(session) {
+    var ribbon = document.getElementById('termTopRibbon');
+    if (!ribbon) return;
+    session = session || (typeof getActiveSession === 'function' ? getActiveSession() : null);
+    ribbon.className = 'term-top-ribbon';
+    if (!session || session.kind === 'rdp') return;
+    if (session._autoReconnectTimer) {
+        ribbon.classList.add('is-reconnecting');
+    } else if (session._connectionState === 'connecting') {
+        ribbon.classList.add('is-connecting');
+    } else if (/prod|prd|online|master|db/i.test(String(session.hostname || ''))) {
+        ribbon.classList.add('is-prod');
+    }
+}
+
+function scrollActiveTermToBottom() {
+    var s = typeof getActiveSession === 'function' ? getActiveSession() : null;
+    if (!s || !s.term) return;
+    s._userScrolledUp = false;
+    s._unreadOutputCount = 0;
+    try { s.term.scrollToBottom(); s.term.focus(); } catch (e) { }
+    updateScrollBottomPill(s);
+}
+
+function updateScrollBottomPill(session) {
+    var pill = document.getElementById('termScrollBottomPill');
+    if (!pill) return;
+    var active = typeof getActiveSession === 'function' ? getActiveSession() : null;
+    if (!session || session !== active || session.kind === 'rdp' || !session._userScrolledUp) {
+        pill.hidden = true;
+        return;
+    }
+    var count = session._unreadOutputCount || 0;
+    pill.textContent = count > 0 ? ('↓ 回到底部 (+' + count + ' 条新输出)') : '↓ 回到底部';
+    pill.hidden = false;
+}
+
+var _pendingDangerGuardCallback = null;
+var DANGER_CMD_PATTERN = /(^|[;&|\s])(rm\s+-[a-zA-Z]*r[a-zA-Z]*f|rm\s+-[a-zA-Z]*f[a-zA-Z]*r|reboot\b|shutdown\b|poweroff\b|halt\b|mkfs(\.[a-z0-9]+)?\b|dd\s+if=|drop\s+(database|table)\b|truncate\s+table\b)/i;
+
+function isDangerousCommand(text) {
+    return DANGER_CMD_PATTERN.test(String(text || ''));
+}
+
+function openDangerGuardModal(hostname, cmd, onConfirm) {
+    var modal = document.getElementById('dangerGuardModal');
+    var desc = document.getElementById('dangerGuardDesc');
+    var preview = document.getElementById('dangerGuardPreview');
+    if (!modal || !preview) {
+        if (typeof onConfirm === 'function') onConfirm();
+        return;
+    }
+    if (desc) desc.textContent = '目标主机 ' + (hostname || '当前服务器') + ' 即将执行高危指令，请再次核对后确认：';
+    preview.textContent = String(cmd || '').slice(0, 2000);
+    _pendingDangerGuardCallback = onConfirm;
+    modal.classList.add('show');
+}
+
+function closeDangerGuardModal() {
+    var modal = document.getElementById('dangerGuardModal');
+    if (modal) modal.classList.remove('show');
+    _pendingDangerGuardCallback = null;
+}
+
+function confirmDangerGuard() {
+    var cb = _pendingDangerGuardCallback;
+    closeDangerGuardModal();
+    if (typeof cb === 'function') cb();
+}
+
+function lockPrivacyMask() {
+    var mask = document.getElementById('privacyBlurMask');
+    var tv = document.getElementById('terminalView');
+    if (!mask || !tv || !tv.classList.contains('active')) return;
+    mask.hidden = false;
+}
+
+function unlockPrivacyMask() {
+    var mask = document.getElementById('privacyBlurMask');
+    if (!mask || mask.hidden) return;
+    mask.hidden = true;
+    var s = typeof getActiveSession === 'function' ? getActiveSession() : null;
+    if (s && s.term) try { s.term.focus(); } catch (e) { }
+}
+
+(function () {
+    // Wrap sendCommandToSession with Danger Guard soft interception
+    if (typeof window.sendCommandToSession === 'function') {
+        var origSendCmd = window.sendCommandToSession;
+        window.sendCommandToSession = function (session, cmd) {
+            if (session && isDangerousCommand(cmd)) {
+                openDangerGuardModal(session.hostname, cmd, function () {
+                    origSendCmd(session, cmd);
+                });
+                return false;
+            }
+            return origSendCmd(session, cmd);
+        };
+    }
+
+    // Wrap renderTabs & enqueueTermWrite to keep 2px ribbon & unread scroll pill synced
+    if (typeof window.renderTabs === 'function') {
+        var origRenderTabs = window.renderTabs;
+        window.renderTabs = function () {
+            var res = origRenderTabs.apply(this, arguments);
+            updateTermTopRibbon();
+            return res;
+        };
+    }
+    if (typeof window.enqueueTermWrite === 'function') {
+        var origEnqueue = window.enqueueTermWrite;
+        window.enqueueTermWrite = function (session, chunk) {
+            if (session && session.termDiv) {
+                var vp = session.termDiv.querySelector('.xterm-viewport');
+                if (vp) {
+                    var atBottom = (vp.scrollHeight - vp.scrollTop - vp.clientHeight) <= 24;
+                    if (!atBottom) {
+                        session._userScrolledUp = true;
+                        session._unreadOutputCount = Math.min(9999, (session._unreadOutputCount || 0) + 1);
+                        updateScrollBottomPill(session);
+                    } else if (session._userScrolledUp) {
+                        session._userScrolledUp = false;
+                        session._unreadOutputCount = 0;
+                        updateScrollBottomPill(session);
+                    }
+                }
+            }
+            return origEnqueue.apply(this, arguments);
+        };
+    }
+
+    // Detect manual wheel scroll on terminal viewport
+    var container = document.getElementById('terminalContainer');
+    if (container) {
+        container.addEventListener('wheel', function () {
+            var s = typeof getActiveSession === 'function' ? getActiveSession() : null;
+            if (!s || !s.termDiv) return;
+            requestAnimationFrame(function () {
+                var vp = s.termDiv.querySelector('.xterm-viewport');
+                if (!vp) return;
+                var atBottom = (vp.scrollHeight - vp.scrollTop - vp.clientHeight) <= 24;
+                s._userScrolledUp = !atBottom;
+                if (atBottom) s._unreadOutputCount = 0;
+                updateScrollBottomPill(s);
+            });
+        }, { passive: true });
+    }
+
+    // Auto-blur privacy mask if user leaves tab hidden for > 3 minutes
+    var hiddenAt = 0;
+    document.addEventListener('visibilitychange', function () {
+        if (document.hidden) {
+            hiddenAt = Date.now();
+        } else if (hiddenAt && Date.now() - hiddenAt > 180000) {
+            hiddenAt = 0;
+            lockPrivacyMask();
+        } else {
+            hiddenAt = 0;
+        }
+    });
+
+    // Shortcuts: Ctrl+Shift+Z (Zen Mode), Ctrl+Shift+P (Privacy Lock), Enter to unlock privacy mask
+    window.addEventListener('keydown', function (event) {
+        if (event.isComposing) return;
+        var mask = document.getElementById('privacyBlurMask');
+        if (mask && !mask.hidden) {
+            if (event.key === 'Enter' || event.key === 'Escape') {
+                event.preventDefault();
+                unlockPrivacyMask();
+            }
+            return;
+        }
+        var mod = (event.ctrlKey && !event.metaKey) || (event.metaKey && !event.ctrlKey);
+        var key = String(event.key || '').toLowerCase();
+        if (mod && event.shiftKey && !event.altKey && key === 'z') {
+            var tv = document.getElementById('terminalView');
+            if (tv && tv.classList.contains('active')) {
+                event.preventDefault();
+                toggleZenMode();
+            }
+        } else if (mod && event.shiftKey && !event.altKey && key === 'p') {
+            var tv2 = document.getElementById('terminalView');
+            if (tv2 && tv2.classList.contains('active')) {
+                event.preventDefault();
+                lockPrivacyMask();
+            }
+        } else if (event.key === 'Escape' && document.body.classList.contains('zen-mode')) {
+            event.preventDefault();
+            toggleZenMode();
+        }
+    }, true);
 })();

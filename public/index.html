@@ -484,7 +484,17 @@
             <!-- RDP 沉浸模式下顶部栏自动隐藏，这条细提示是它的落点 -->
             <div class="rdp-bar-hotzone" id="rdpBarHotzone"></div>
             <div class="term-conn-banner" id="termConnBanner" hidden role="status" aria-live="polite"></div>
+            <div class="term-top-ribbon" id="termTopRibbon" aria-hidden="true"></div>
             <div class="term-body" id="terminalContainer"></div>
+            <button type="button" class="term-scroll-pill" id="termScrollBottomPill" hidden onclick="scrollActiveTermToBottom()">↓ 回到底部</button>
+            <button type="button" class="zen-exit-pill" id="zenExitPill" hidden onclick="toggleZenMode()" title="退出禅模式 (Ctrl+Shift+Z)">退出禅模式 · Esc</button>
+            <div class="privacy-blur-mask" id="privacyBlurMask" hidden onclick="unlockPrivacyMask()">
+                <div class="privacy-blur-card glass-card">
+                    <div class="privacy-blur-title">🔒 终端隐私保护已开启</div>
+                    <div class="privacy-blur-sub">SSH 会话仍在后台保持连接 · 点击任意处或按 Enter 瞬间恢复现场</div>
+                    <button type="button" class="term-conn-btn primary" onclick="unlockPrivacyMask()">立即解锁</button>
+                </div>
+            </div>
             <!-- Command Input Bar -->
             <div class="cmd-bar">
                 <textarea class="cmd-input" id="cmdInput" placeholder="输入你想编辑的代码..." rows="1"></textarea>
@@ -1646,6 +1656,51 @@
 
                 <div class="connection-share-actions input-row">
                     <button class="drawer-add" type="button" onclick="closeConnectionShareModal()">关闭</button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <div class="modal-overlay cmd-palette-overlay" id="cmdPaletteModal" role="dialog" aria-modal="true" aria-label="快捷命令面板">
+        <div class="cmd-palette-card glass-card">
+            <div class="cmd-palette-input-wrap">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="15" height="15" aria-hidden="true"><circle cx="11" cy="11" r="8"/><path d="M21 21l-4.35-4.35"/></svg>
+                <input type="text" id="cmdPaletteInput" class="cmd-palette-input" placeholder="输入命令或切换标签… (↑↓ 选择 · Enter 执行 · Esc 关闭)" autocomplete="off" spellcheck="false">
+                <kbd class="cmd-palette-kbd">Esc</kbd>
+            </div>
+            <div class="cmd-palette-list" id="cmdPaletteList" role="listbox"></div>
+        </div>
+    </div>
+
+    <div class="modal-overlay" id="pasteGuardModal" role="dialog" aria-modal="true" aria-label="多行粘贴安全确认">
+        <div class="modal-card glass-card paste-guard-card">
+            <div class="modal-hd">
+                <span>多行粘贴安全确认</span>
+                <button type="button" class="modal-close" onclick="closePasteGuardModal()">×</button>
+            </div>
+            <div class="modal-body">
+                <div class="paste-guard-desc" id="pasteGuardDesc">即将向终端粘贴多行内容，可能导致命令立即逐行执行，请核对后再确认：</div>
+                <pre class="paste-guard-preview" id="pasteGuardPreview"></pre>
+                <div class="modal-actions">
+                    <button type="button" class="term-conn-btn" onclick="closePasteGuardModal()">取消</button>
+                    <button type="button" class="term-conn-btn primary" onclick="confirmPasteGuard()">确认粘贴</button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <div class="modal-overlay" id="dangerGuardModal" role="dialog" aria-modal="true" aria-label="高危命令二次确认">
+        <div class="modal-card glass-card paste-guard-card danger-guard-card">
+            <div class="modal-hd">
+                <span style="color:var(--warn,#ffbe0b)">⚠️ 高危指令安全拦截</span>
+                <button type="button" class="modal-close" onclick="closeDangerGuardModal()">×</button>
+            </div>
+            <div class="modal-body">
+                <div class="paste-guard-desc" id="dangerGuardDesc">检测到可能影响系统或数据安全的高危命令，请再次确认目标服务器后再执行：</div>
+                <pre class="paste-guard-preview" id="dangerGuardPreview"></pre>
+                <div class="modal-actions">
+                    <button type="button" class="term-conn-btn" onclick="closeDangerGuardModal()">取消执行</button>
+                    <button type="button" class="term-conn-btn danger-confirm-btn" onclick="confirmDangerGuard()">确认仍要执行</button>
                 </div>
             </div>
         </div>

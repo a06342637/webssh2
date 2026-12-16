@@ -20,10 +20,26 @@ type rateWindow struct {
 	Count   int
 }
 
+type circuitState struct {
+	Violations   int
+	WindowStart  time.Time
+	BlockedUntil time.Time
+}
+
+const (
+	circuitTripViolations = 3
+	circuitViolationWin   = 15 * time.Minute
+	circuitBlockDuration  = 15 * time.Minute
+)
+
 var authRateLimiter = struct {
 	sync.Mutex
-	Entries map[string]rateWindow
-}{Entries: make(map[string]rateWindow)}
+	Entries  map[string]rateWindow
+	Circuits map[string]circuitState
+}{
+	Entries:  make(map[string]rateWindow),
+	Circuits: make(map[string]circuitState),
+}
 
 func envPositiveInt(name string, fallback int) int {
 	value, err := strconv.Atoi(strings.TrimSpace(os.Getenv(name)))
@@ -121,9 +137,19 @@ func requestIP(c *gin.Context) string {
 
 func allowAuthAttempt(c *gin.Context, kind string, limit int, window time.Duration) bool {
 	now := time.Now()
-	key := kind + ":" + requestIP(c)
+	clientIP := requestIP(c)
+	key := kind + ":" + clientIP
 	authRateLimiter.Lock()
 	defer authRateLimiter.Unlock()
+	if authRateLimiter.Circuits == nil {
+		authRateLimiter.Circuits = make(map[string]circuitState)
+	}
+	if cs, exists := authRateLimiter.Circuits[clientIP]; exists && now.Before(cs.BlockedUntil) {
+		retryAfter := int(time.Until(cs.BlockedUntil).Seconds()) + 1
+		c.Header("Retry-After", strconv.Itoa(retryAfter))
+		c.JSON(http.StatusTooManyRequests, gin.H{"ok": false, "msg": "检测到异常高频请求，已触发安全熔断保护，请稍后再试"})
+		return false
+	}
 	if _, exists := authRateLimiter.Entries[key]; !exists && len(authRateLimiter.Entries) >= maxAuthRateEntries {
 		for itemKey, item := range authRateLimiter.Entries {
 			if now.Sub(item.Started) >= time.Hour {
@@ -149,7 +175,18 @@ func allowAuthAttempt(c *gin.Context, kind string, limit int, window time.Durati
 	entry.Count++
 	authRateLimiter.Entries[key] = entry
 	if entry.Count > limit {
-		log.Printf("[SECURITY][rate_limit] kind=%s ip=%s count=%d limit=%d", kind, requestIP(c), entry.Count, limit)
+		log.Printf("[SECURITY][rate_limit] kind=%s ip=%s count=%d limit=%d", kind, clientIP, entry.Count, limit)
+		cs := authRateLimiter.Circuits[clientIP]
+		if cs.WindowStart.IsZero() || now.Sub(cs.WindowStart) >= circuitViolationWin {
+			cs = circuitState{WindowStart: now}
+		}
+		cs.Violations++
+		if cs.Violations >= circuitTripViolations {
+			cs.BlockedUntil = now.Add(circuitBlockDuration)
+			cs.Violations = 0
+			log.Printf("[SECURITY][circuit_breaker_tripped] ip=%s kind=%s block_minutes=%d", clientIP, kind, int(circuitBlockDuration/time.Minute))
+		}
+		authRateLimiter.Circuits[clientIP] = cs
 		c.Header("Retry-After", strconv.Itoa(int(time.Until(entry.Started.Add(window)).Seconds())+1))
 		c.JSON(http.StatusTooManyRequests, gin.H{"ok": false, "msg": "请求过于频繁，请稍后再试"})
 		return false
