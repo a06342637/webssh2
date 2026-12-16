@@ -8,8 +8,76 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
+
+const (
+	egressDNSCacheTTL        = 30 * time.Second
+	egressDNSCacheMaxEntries = 1024
+)
+
+type egressDNSCacheEntry struct {
+	ips       []net.IP
+	expiresAt time.Time
+}
+
+var egressDNSCache = struct {
+	mu      sync.RWMutex
+	entries map[string]egressDNSCacheEntry
+}{
+	entries: make(map[string]egressDNSCacheEntry),
+}
+
+func lookupEgressHostIPs(ctx context.Context, host string) ([]net.IP, error) {
+	key := strings.ToLower(host)
+	now := time.Now()
+
+	egressDNSCache.mu.RLock()
+	if entry, ok := egressDNSCache.entries[key]; ok && now.Before(entry.expiresAt) {
+		cached := make([]net.IP, len(entry.ips))
+		copy(cached, entry.ips)
+		egressDNSCache.mu.RUnlock()
+		return cached, nil
+	}
+	egressDNSCache.mu.RUnlock()
+
+	addrs, err := net.DefaultResolver.LookupIPAddr(ctx, host)
+	if err != nil {
+		return nil, fmt.Errorf("resolve target host: %w", err)
+	}
+	if len(addrs) == 0 {
+		return nil, fmt.Errorf("target host has no IP address")
+	}
+	ips := make([]net.IP, 0, len(addrs))
+	for _, addr := range addrs {
+		ips = append(ips, addr.IP)
+	}
+
+	egressDNSCache.mu.Lock()
+	if len(egressDNSCache.entries) >= egressDNSCacheMaxEntries {
+		for k, v := range egressDNSCache.entries {
+			if now.After(v.expiresAt) {
+				delete(egressDNSCache.entries, k)
+			}
+		}
+		if len(egressDNSCache.entries) >= egressDNSCacheMaxEntries {
+			for k := range egressDNSCache.entries {
+				delete(egressDNSCache.entries, k)
+				break
+			}
+		}
+	}
+	stored := make([]net.IP, len(ips))
+	copy(stored, ips)
+	egressDNSCache.entries[key] = egressDNSCacheEntry{
+		ips:       stored,
+		expiresAt: now.Add(egressDNSCacheTTL),
+	}
+	egressDNSCache.mu.Unlock()
+
+	return ips, nil
+}
 
 var blockedEgressCIDRs = mustParseEgressCIDRs(
 	"100.64.0.0/10", // carrier-grade NAT and shared address space
@@ -139,16 +207,10 @@ func ValidateEgressTarget(ctx context.Context, host string) ([]net.IP, error) {
 	if literal := net.ParseIP(host); literal != nil {
 		ips = []net.IP{literal}
 	} else {
-		addrs, err := net.DefaultResolver.LookupIPAddr(ctx, host)
+		var err error
+		ips, err = lookupEgressHostIPs(ctx, host)
 		if err != nil {
-			return nil, fmt.Errorf("resolve target host: %w", err)
-		}
-		if len(addrs) == 0 {
-			return nil, fmt.Errorf("target host has no IP address")
-		}
-		ips = make([]net.IP, 0, len(addrs))
-		for _, addr := range addrs {
-			ips = append(ips, addr.IP)
+			return nil, err
 		}
 	}
 

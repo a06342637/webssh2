@@ -12,7 +12,7 @@
     <link rel="stylesheet" href="/static/css/style.css?v=__APP_VERSION__">
     <style>
     /* Splash screen – shown from first byte, hides FOUC */
-    #splash{position:fixed;inset:0;z-index:99999;display:flex;flex-direction:column;align-items:center;justify-content:center;background:var(--bg,#0a0a1a);transition:opacity .55s ease,visibility .55s ease}
+    #splash{position:fixed;inset:0;z-index:99999;display:flex;flex-direction:column;align-items:center;justify-content:center;background:var(--bg,#0a0a1a);transition:opacity .22s cubic-bezier(0.22,1,0.36,1),visibility .22s cubic-bezier(0.22,1,0.36,1)}
     html[data-theme="light"] #splash{background:linear-gradient(145deg,#f8fbff,#e8eaf0)}
     #splash.fade-out{opacity:0;visibility:hidden}
     .splash-logo{width:72px;height:72px;border-radius:50%;background:linear-gradient(135deg,#00d4ff,#7b2ff7);display:flex;align-items:center;justify-content:center;position:relative;animation:sp-pulse 2s ease-in-out infinite}

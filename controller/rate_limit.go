@@ -172,3 +172,11 @@ func AllowGatewayProbeAttempt(c *gin.Context) bool {
 	c.Abort()
 	return false
 }
+
+func AllowTerminalConnectAttempt(c *gin.Context) bool {
+	if allowAuthAttempt(c, "term-connect", 60, time.Minute) {
+		return true
+	}
+	c.Abort()
+	return false
+}

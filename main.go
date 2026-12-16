@@ -262,7 +262,7 @@ func main() {
 	}
 
 	server.GET("/term", func(c *gin.Context) {
-		if !gatewayAuth(c) {
+		if !gatewayAuth(c) || !controller.AllowTerminalConnectAttempt(c) {
 			return
 		}
 		controller.TermWs(c, time.Duration(timeout)*time.Minute)
@@ -488,6 +488,16 @@ func main() {
 	}
 
 	staticFS, _ := fs.Sub(f, "public/static")
+	server.Use(func(c *gin.Context) {
+		if strings.HasPrefix(c.Request.URL.Path, "/static/") {
+			if c.Query("v") != "" || strings.HasPrefix(c.Request.URL.Path, "/static/vendor/") || strings.HasPrefix(c.Request.URL.Path, "/static/fonts/") {
+				c.Header("Cache-Control", "public, max-age=31536000, immutable")
+			} else {
+				c.Header("Cache-Control", "public, max-age=3600")
+			}
+		}
+		c.Next()
+	})
 	server.StaticFS("/static", http.FS(staticFS))
 
 	server.NoRoute(func(c *gin.Context) {
