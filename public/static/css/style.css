@@ -865,8 +865,8 @@ input[type="range"]::-webkit-slider-thumb{-webkit-appearance:none;width:16px;hei
    xterm.paddingTop + xterm.paddingBottom from the available height. */
 .term-instance{display:none;flex-direction:column;flex:1;min-height:0;overflow:hidden}
 .term-instance.active{display:flex}
-.term-instance .xterm{flex:1;min-height:0;overflow:hidden;box-sizing:border-box;padding:8px 14px !important}
-.term-instance .xterm-viewport{top:8px !important;bottom:8px !important}
+.term-instance .xterm{flex:1;min-height:0;overflow:hidden;box-sizing:border-box;padding:14px 48px 14px 16px !important}
+
 .term-instance .xterm-screen{overflow:hidden}
 
 /* ==================== MODAL ==================== */
@@ -1425,7 +1425,7 @@ html[data-theme="light"]{--net-rx-line:#0f766e;--net-tx-line:#b45309;--net-rx-ba
 .chart-hover-tip .net-hover-both{fill:var(--server-panel-text)}
 
 .term-topbar.glass-bar,.glass-bar.term-topbar{background:var(--terminal-surface);border-bottom-color:rgba(255,255,255,.12);backdrop-filter:none;-webkit-backdrop-filter:none}
-.term-body{background:var(--terminal-surface)!important}
+.term-body{background:var(--term-active-bg,var(--terminal-surface))}
 .tb-btn,.tab-add-btn,.edge-btn,.ssh-tab{background:var(--terminal-surface-soft);border-color:rgba(255,255,255,.14);box-shadow:none;backdrop-filter:none;-webkit-backdrop-filter:none}
 .tb-btn:hover,.tab-add-btn:hover,.edge-btn:hover{background:#111;color:#fff;border-color:rgba(255,255,255,.28);box-shadow:none}
 .ssh-tab,.ssh-tab .tab-ip{color:#fff}
@@ -1439,7 +1439,7 @@ html[data-theme="light"]{--net-rx-line:#0f766e;--net-tx-line:#b45309;--net-rx-ba
 .ssh-tab.ssh-connecting .ssh-state-label{color:#eab308}
 
 html[data-theme="light"] .term-topbar.glass-bar,html[data-theme="light"] .glass-bar.term-topbar{background:#fff;border-bottom-color:rgba(17,24,39,.1)}
-html[data-theme="light"] .term-body{background:#fff!important}
+html[data-theme="light"] .term-body{background:var(--term-active-bg,#fff)}
 html[data-theme="light"] .tb-btn,html[data-theme="light"] .tab-add-btn,html[data-theme="light"] .edge-btn,html[data-theme="light"] .ssh-tab{background:#f3f4f6;border-color:rgba(17,24,39,.12);color:#111827}
 html[data-theme="light"] .tb-btn:hover,html[data-theme="light"] .tab-add-btn:hover,html[data-theme="light"] .edge-btn:hover{background:#e5e7eb;color:#111827;border-color:rgba(17,24,39,.2);box-shadow:none}
 html[data-theme="light"] .ssh-tab,html[data-theme="light"] .ssh-tab .tab-ip,html[data-theme="light"] .ssh-tab.active .tab-ip{color:#111827}
@@ -3994,22 +3994,38 @@ select:focus-visible {
     margin-top: 6px;
 }
 
-/* ==================== v0.7.0 Zen Mode, Charcoal Eye-Care Palette, 2px Ribbon, Scroll Pill & Privacy Mask ==================== */
+/* ==================== v0.7.1 Seamless Full-Bleed Background & Safe Code Area ==================== */
 :root, html[data-theme="dark"] {
     --terminal-surface: #0d1117;
     --bg: #0d1117;
     --t1: #e2e8f0;
 }
+html[data-theme="light"] {
+    --terminal-surface: #ffffff;
+}
+.term-main,
+.term-body,
+.term-instance,
+.term-instance .xterm {
+    background: var(--term-active-bg, var(--terminal-surface)) !important;
+}
+body.active-rdp .term-main,
+body.active-rdp .term-body {
+    background: #000 !important;
+}
 html[data-theme="dark"] .term-body {
-    background: #0d1117 !important;
     border-color: rgba(255, 255, 255, 0.08) !important;
 }
 .term-instance .xterm {
+    padding: 14px 48px 14px 16px !important;
+}
+body.zen-mode .term-instance .xterm {
     padding: 14px 16px !important;
 }
-.term-instance .xterm-viewport {
-    top: 14px !important;
-    bottom: 14px !important;
+@media (max-width: 768px) {
+    .term-instance .xterm {
+        padding: 10px 42px 10px 12px !important;
+    }
 }
 
 /* 2px Ultra-Thin Top Breathing Light Ribbon */

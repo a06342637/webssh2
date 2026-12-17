@@ -884,39 +884,12 @@ function attachCanvasRenderer(session) {
     }).catch(function () { });
 }
 
-function mountWebglAddon(session) {
-    if (!session || !session.term || sessions.indexOf(session) === -1) return false;
-    var WebglCtor = (typeof WebglAddon !== 'undefined' && WebglAddon && WebglAddon.WebglAddon) ? WebglAddon.WebglAddon : null;
-    if (!WebglCtor) return false;
-    try {
-        var webglAddon = new WebglCtor();
-        if (typeof webglAddon.onContextLoss === 'function') {
-            webglAddon.onContextLoss(function () {
-                if (session._rendererAddon === webglAddon) {
-                    disposeTerminalRenderer(session);
-                    attachCanvasRenderer(session);
-                }
-            });
-        }
-        session.term.loadAddon(webglAddon);
-        session._rendererAddon = webglAddon;
-        session._rendererType = 'webgl';
-        return true;
-    } catch (e) {
-        return false;
-    }
-}
-
 function attachTerminalRenderer(session) {
     if (!session || !session.term) return;
-    if (mountWebglAddon(session)) return;
-    // Lazy-load WebGL renderer only when an SSH terminal is actually created;
-    // keeps initial login page payload lighter by 187 KB.
-    loadScriptOnce('/static/vendor/xterm/xterm-addon-webgl.min.js?v=0.16.0').then(function () {
-        if (!mountWebglAddon(session)) attachCanvasRenderer(session);
-    }).catch(function () {
-        attachCanvasRenderer(session);
-    });
+    // Use CanvasAddon as the primary accelerated renderer (gracefully falling
+    // back to xterm's built-in DOM renderer). WebglAddon clips the top row of
+    // JetBrains Mono glyphs on Windows/Chrome with xterm 5.3.0.
+    attachCanvasRenderer(session);
 }
 
 function createSession(hostname, port, username, sshInfo, opts) {
@@ -928,7 +901,9 @@ function createSession(hostname, port, username, sshInfo, opts) {
     document.getElementById('terminalContainer').appendChild(termDiv);
 
     var savedFont = getCurrentFontSize();
-    var termTheme = buildTerminalTheme(getSavedColors());
+    var savedColors = getSavedColors();
+    var termTheme = buildTerminalTheme(savedColors);
+    syncTerminalSurfaceBackground(isDefaultTermBg(savedColors.bg) ? '' : savedColors.bg);
     var t = new Terminal({
         cursorBlink: true, cursorStyle: 'bar',
         fontSize: savedFont,
@@ -1155,8 +1130,6 @@ function renderTabs() {
             '<span class="tab-main"><span class="tab-status-dot ' + dotCls + '" title="' + dotTitle + '" aria-hidden="true"></span><span class="tab-ip" ondblclick="event.stopPropagation();copyIP(sessions[' + i + '].hostname)" title="单击切换标签 (Alt+' + (i + 1) + ')，双击复制 IP">' + esc(formatHostForInput(s.hostname)) + '</span>' +
             latBadge +
             stateBadge +
-            '<button class="tab-clone" onclick="event.stopPropagation();cloneSessionTab(' + i + ')" title="一键克隆当前会话" aria-label="克隆会话">' +
-            '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="11" height="11"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 01-2-2V4a2 2 0 012-2h9a2 2 0 012 2v1"/></svg></button>' +
             '<button class="tab-info" onclick="event.stopPropagation();openServerInfoModal(' + i + ')" title="服务器详情">' +
             '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><line x1="12" y1="10" x2="12" y2="16"/><circle cx="12" cy="7" r="1"/></svg></button></span>' +
             '<button class="tab-close" onclick="event.stopPropagation();closeTab(' + i + ')">' +
@@ -10478,10 +10451,24 @@ function applyFgColor(color) {
     renderSwatches();
 }
 
+function syncTerminalSurfaceBackground(color) {
+    var root = document.documentElement;
+    if (root) {
+        if (color) root.style.setProperty('--term-active-bg', color);
+        else root.style.removeProperty('--term-active-bg');
+    }
+    var termBody = document.querySelector('.term-body');
+    if (termBody) termBody.style.background = color || '';
+}
+
 function applyBgColor(color) {
     if (activeIdx < 0 || !sessions[activeIdx] || !sessions[activeIdx].term) return;
-    sessions[activeIdx].term.options.theme = Object.assign({}, sessions[activeIdx].term.options.theme, { background: color });
-    document.querySelector('.term-body').style.background = color;
+    sessions.forEach(function (s) {
+        if (s && s.kind !== 'rdp' && s.term) {
+            s.term.options.theme = Object.assign({}, s.term.options.theme, { background: color });
+        }
+    });
+    syncTerminalSurfaceBackground(color);
     var c = getSavedColors(); c.bg = color; saveColors(c.fg, c.bg, c.cursor);
     document.getElementById('bgCustomColor').value = color;
     renderSwatches();
@@ -10498,10 +10485,12 @@ function applyCursorColor(color) {
 function resetTermColors() {
     safeStorageRemove(COLOR_KEY);
     var defaults = defaultSavedTermColors();
-    if (activeIdx >= 0 && sessions[activeIdx] && sessions[activeIdx].term) {
-        sessions[activeIdx].term.options.theme = buildTerminalTheme(defaults);
-        document.querySelector('.term-body').style.background = '';
-    }
+    syncTerminalSurfaceBackground('');
+    sessions.forEach(function (s) {
+        if (s && s.kind !== 'rdp' && s.term) {
+            s.term.options.theme = buildTerminalTheme(defaults);
+        }
+    });
     document.getElementById('fgCustomColor').value = defaults.fg;
     document.getElementById('bgCustomColor').value = defaults.bg;
     document.getElementById('cursorCustomColor').value = defaults.cursor;
@@ -11564,12 +11553,12 @@ if (categoryNameEl) categoryNameEl.addEventListener('keydown', function (e) {
     });
 })();
 
-// Prewarm WebGL renderer script during idle time on the login screen so
+// Prewarm Canvas renderer script during idle time on the login screen so
 // clicking Connect renders the terminal with zero lazy-load stall.
 (function () {
     var prewarmRenderer = function () {
         if (typeof loadScriptOnce === 'function') {
-            loadScriptOnce('/static/vendor/xterm/xterm-addon-webgl.min.js?v=0.16.0').catch(function () { });
+            loadScriptOnce('/static/vendor/xterm/xterm-addon-canvas.min.js?v=0.5.0').catch(function () { });
         }
     };
     if (typeof requestIdleCallback === 'function') requestIdleCallback(prewarmRenderer, { timeout: 2500 });
