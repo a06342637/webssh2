@@ -231,3 +231,53 @@ func TestRDPDialViaSSHBlocksSelfAndPrivateTargetBeforeJump(t *testing.T) {
 		}
 	}
 }
+
+func TestOutboundSOCKS5TargetUnreachableIsNotReportedAsProxyOutage(t *testing.T) {
+	proxyListener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer proxyListener.Close()
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		conn, acceptErr := proxyListener.Accept()
+		if acceptErr != nil {
+			return
+		}
+		defer conn.Close()
+		hdr := make([]byte, 2)
+		if _, err := io.ReadFull(conn, hdr); err != nil {
+			return
+		}
+		methods := make([]byte, int(hdr[1]))
+		if _, err := io.ReadFull(conn, methods); err != nil {
+			return
+		}
+		_, _ = conn.Write([]byte{0x05, 0x00})
+		req := make([]byte, 10)
+		if _, err := io.ReadFull(conn, req); err != nil {
+			return
+		}
+		// Reply with RFC 1928 code 0x04 (Host unreachable) — proxy is healthy, target is dead.
+		_, _ = conn.Write([]byte{0x05, 0x04, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
+	}()
+
+	t.Setenv("WEBSSH_OUTBOUND_PROXY", "socks5://"+proxyListener.Addr().String())
+	t.Setenv("WEBSSH_REQUIRE_OUTBOUND_PROXY", "true")
+	t.Setenv("WEBSSH_SELF_HOSTS", "")
+
+	_, err = DialOutboundContext(context.Background(), &net.Dialer{Timeout: 2 * time.Second}, "tcp", "1.1.1.1:22")
+	<-done
+	if err == nil {
+		t.Fatal("expected error when SOCKS5 returns host unreachable")
+	}
+	if errors.Is(err, ErrOutboundProxyUnavailable) {
+		t.Fatalf("target host unreachable must NOT be classified as ErrOutboundProxyUnavailable: %v", err)
+	}
+	diag := DiagnoseConnectionError(err)
+	if diag.Code != "network_unreachable" {
+		t.Fatalf("DiagnoseConnectionError(%v).Code = %q, want network_unreachable", err, diag.Code)
+	}
+}

@@ -1788,7 +1788,10 @@ function diagnoseClientConnectionError(rawMessage) {
     if (lower.indexOf('connection refused') >= 0) {
         return { title: '目标端口拒绝连接', hint: '请确认 SSH 端口号（默认 22）是否正确以及目标服务器 sshd 服务已启动。', message: raw };
     }
-    if (lower.indexOf('timeout') >= 0 || lower.indexOf('deadline exceeded') >= 0) {
+    if (lower.indexOf('host unreachable') >= 0 || lower.indexOf('network unreachable') >= 0 || lower.indexOf('network is unreachable') >= 0 || lower.indexOf('no route to host') >= 0) {
+        return { title: '目标服务器不可达或无路由', hint: '出口网络无法到达目标地址（目标服务器可能已关机、防火墙拦截或无路由），请核对目标主机状态。', message: raw };
+    }
+    if (lower.indexOf('timeout') >= 0 || lower.indexOf('deadline exceeded') >= 0 || lower.indexOf('ttl expired') >= 0) {
         return { title: '连接超时（服务器无响应）', hint: '请检查云服务器安全组、防火墙端口放行规则及当前网络连通性。', message: raw };
     }
     if (lower.indexOf('unable to authenticate') >= 0 || lower.indexOf('permission denied') >= 0) {

@@ -194,6 +194,22 @@ func dialHTTPConnectProxy(ctx context.Context, base *net.Dialer, cfg outboundPro
 	return conn, nil
 }
 
+func isSOCKS5TargetSideError(err error) bool {
+	if err == nil {
+		return false
+	}
+	lower := strings.ToLower(err.Error())
+	// If dialing the proxy server itself failed ("dial tcp ..."), it's a proxy outage.
+	if !strings.Contains(lower, "socks connect") || strings.Contains(lower, "dial tcp") {
+		return false
+	}
+	return strings.Contains(lower, "host unreachable") ||
+		strings.Contains(lower, "network unreachable") ||
+		strings.Contains(lower, "connection refused") ||
+		strings.Contains(lower, "ttl expired") ||
+		strings.Contains(lower, "connection not allowed")
+}
+
 func dialSingleViaOutboundProxy(ctx context.Context, base *net.Dialer, cfg outboundProxyConfig, network, targetAddr string) (net.Conn, error) {
 	if base == nil {
 		base = &net.Dialer{Timeout: sshConnectTimeout, KeepAlive: 30 * time.Second}
@@ -210,6 +226,9 @@ func dialSingleViaOutboundProxy(ctx context.Context, base *net.Dialer, cfg outbo
 		}
 		conn, err := ctxDialer.DialContext(ctx, network, targetAddr)
 		if err != nil {
+			if isSOCKS5TargetSideError(err) {
+				return nil, fmt.Errorf("via outbound proxy %s -> %s: %w", cfg.addr, targetAddr, err)
+			}
 			return nil, fmt.Errorf("%w: SOCKS5 proxy %s -> %s: %v", ErrOutboundProxyUnavailable, cfg.addr, targetAddr, err)
 		}
 		return conn, nil

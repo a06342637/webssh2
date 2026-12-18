@@ -68,18 +68,18 @@ func DiagnoseConnectionError(err error) ConnectionErrorDiagnosis {
 			Hint:    "服务器已可达，但目标端口没有 SSH 服务监听或被拒绝。请核对 SSH 端口号（默认 22），并检查目标机 sshd 是否正在运行。",
 			Message: raw,
 		}
-	case strings.Contains(lower, "i/o timeout"), strings.Contains(lower, "deadline exceeded"), strings.Contains(lower, "timed out"):
+	case strings.Contains(lower, "i/o timeout"), strings.Contains(lower, "deadline exceeded"), strings.Contains(lower, "timed out"), strings.Contains(lower, "ttl expired"):
 		return ConnectionErrorDiagnosis{
 			Code:    "timeout",
 			Title:   "连接超时（服务器无响应）",
 			Hint:    "请求在规定时间内未收到响应。请检查目标服务器云安全组 / 防火墙（iptables / ufw / firewalld）是否放行该端口，以及当前网络链路是否丢包。",
 			Message: raw,
 		}
-	case strings.Contains(lower, "network is unreachable"), strings.Contains(lower, "no route to host"):
+	case strings.Contains(lower, "network is unreachable"), strings.Contains(lower, "network unreachable"), strings.Contains(lower, "host unreachable"), strings.Contains(lower, "no route to host"):
 		return ConnectionErrorDiagnosis{
 			Code:    "network_unreachable",
-			Title:   "网络不可达或无路由",
-			Hint:    "服务端无法路由到目标地址。请检查目标 IP 是否正确、服务器是否开机，或 IPv4/IPv6 网络栈是否正常。",
+			Title:   "目标服务器不可达或无路由",
+			Hint:    "出口网络无法到达目标地址（目标服务器可能已关机、防火墙丢弃或无路由）。请检查目标 IP 是否正确、服务器是否开机以及防火墙规则。",
 			Message: raw,
 		}
 	case strings.Contains(lower, "unable to authenticate"), strings.Contains(lower, "permission denied"):
