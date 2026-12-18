@@ -190,8 +190,8 @@ wait_container_healthy() {
 }
 
 fetch_warp_egress_info() {
-    trace4=$(docker exec webssh-warp curl -4 -fsS --max-time 8 --socks5-hostname 127.0.0.1:1080 https://www.cloudflare.com/cdn-cgi/trace 2>/dev/null || true)
-    trace6=$(docker exec webssh-warp curl -6 -fsS --max-time 8 --socks5-hostname 127.0.0.1:1080 https://www.cloudflare.com/cdn-cgi/trace 2>/dev/null || true)
+    trace4=$(docker exec webssh-warp curl -fsS --max-time 8 --socks5-hostname 127.0.0.1:1080 https://1.1.1.1/cdn-cgi/trace 2>/dev/null || true)
+    trace6=$(docker exec webssh-warp curl -fsS --max-time 8 --socks5-hostname 127.0.0.1:1080 'https://[2606:4700:4700::1111]/cdn-cgi/trace' 2>/dev/null || true)
     ip4=$(printf '%s\n' "$trace4" | awk -F= '$1=="ip"{print $2}' | tr -d '\r')
     ip6=$(printf '%s\n' "$trace6" | awk -F= '$1=="ip"{print $2}' | tr -d '\r')
     warp_state=$(printf '%s\n%s\n' "$trace4" "$trace6" | awk -F= '$1=="warp"{print $2; exit}' | tr -d '\r')
@@ -202,7 +202,7 @@ fetch_warp_egress_info() {
     if [ -n "$ip4" ]; then
         echo "🌐 当前 CF 出口 IPv4: ${ip4}"
     fi
-    if [ -n "$ip6" ]; then
+    if [ -n "$ip6" ] && [ "$ip6" != "$ip4" ]; then
         echo "🌐 当前 CF 出口 IPv6: ${ip6}"
     fi
     if [ -z "$ip4" ] && [ -z "$ip6" ]; then
