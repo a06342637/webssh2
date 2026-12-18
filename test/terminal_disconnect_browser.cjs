@@ -74,7 +74,7 @@ wss.on('connection', socket => {
             const buffer = sessions[0].term.buffer.active;
             let count = 0;
             for (let i = 0; i < buffer.length; i++) if (buffer.getLine(i).translateToString(true).includes('当前 SSH 已断开')) count++;
-            return count === 3;
+            return count === 1;
         });
         const state = await page.evaluate(() => {
             const terminal = sessions[0].term, buffer = terminal.buffer.active, rows = [];
@@ -84,7 +84,7 @@ wss.on('connection', socket => {
             }
             return { rows, otherConnected: sessions[1]._connected, offlineTab: document.querySelectorAll('.ssh-tab')[0].className, label: document.querySelector('.ssh-disconnected .ssh-state-label').textContent };
         });
-        assert.equal(state.rows.length, 3); assert.ok(state.rows.every(row => row.color === 0xff4d4f));
+        assert.equal(state.rows.length, 1); assert.ok(state.rows.every(row => row.color === 0xff4d4f));
         assert.equal(state.otherConnected, true); assert.equal(state.label, '已断开');
         async function selectPrompt() {
             await page.evaluate(() => {

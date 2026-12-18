@@ -16,7 +16,7 @@ import (
 
 const terminalControlPrefix = "__WEBSSH_CONTROL__:"
 
-const terminalSetupTimeout = 12 * time.Second
+const terminalSetupTimeout = 25 * time.Second
 
 type terminalInputFrame struct {
 	kind int

@@ -490,9 +490,9 @@
             <button type="button" class="zen-exit-pill" id="zenExitPill" hidden onclick="toggleZenMode()" title="退出禅模式 (Ctrl+Shift+Z)">退出禅模式 · Esc</button>
             <div class="privacy-blur-mask" id="privacyBlurMask" hidden onclick="unlockPrivacyMask()">
                 <div class="privacy-blur-card glass-card">
-                    <div class="privacy-blur-title">🔒 终端隐私保护已开启</div>
-                    <div class="privacy-blur-sub">SSH 会话仍在后台保持连接 · 点击任意处或按 Enter 瞬间恢复现场</div>
-                    <button type="button" class="term-conn-btn primary" onclick="unlockPrivacyMask()">立即解锁</button>
+                    <div class="privacy-blur-title" id="privacyBlurTitle">🔒 终端隐私保护已开启</div>
+                    <div class="privacy-blur-sub" id="privacyBlurSub">SSH 会话仍在后台保持连接 · 点击任意处或按任意键恢复现场</div>
+                    <button type="button" class="term-conn-btn primary" id="privacyBlurBtn" onclick="unlockPrivacyMask()">立即解锁</button>
                 </div>
             </div>
             <!-- Command Input Bar -->

@@ -544,7 +544,7 @@ test('terminal admission errors stay visible without success or fallback reconne
     assert.equal(session._connected, false);
     assert.equal(session.ws, null);
     assert.equal(output.length, 1);
-    assert.equal(output[0].split('当前 SSH 已断开').length - 1, 3);
+    assert.equal(output[0].split('当前 SSH 已断开').length - 1, 1);
     assert.equal(session._connectionState, 'disconnected');
     assert.deepEqual(notices, [{message:'server 连接失败：SSH 终端数量已达上限',kind:'error'}]);
 });
@@ -649,7 +649,7 @@ test('guest-enabled deployments open the terminal without a bookmark account', (
     assert.equal(connected, 1);
 });
 
-test('SSH close appends exactly three red notices without changing another session', () => {
+test('SSH close appends one concise red notice without changing another session', () => {
     const output = [];
     const current = { _connected: true, _connectGeneration: 2, term: { write(text, done) { output.push(text); done(); }, scrollToBottom() {} } };
     const other = { _connected: true, _connectionState: 'connected' };
@@ -657,8 +657,8 @@ test('SSH close appends exactly three red notices without changing another sessi
     sandbox.showSshDisconnected(current);
     sandbox.showSshDisconnected(current);
     assert.equal(output.length, 1);
-    assert.equal(output[0].split('当前 SSH 已断开，按回车自动重新连接。').length - 1, 3);
-    assert.equal(output[0].split('\x1b[0;38;2;255;77;79m').length - 1, 3);
+    assert.equal(output[0].split('当前 SSH 已断开，按回车自动重新连接。').length - 1, 1);
+    assert.equal(output[0].split('\x1b[0;38;2;255;77;79m').length - 1, 1);
     assert.equal(other._connected, true);
     assert.equal(other._connectionState, 'connected');
 });
@@ -3342,4 +3342,264 @@ test('share DELETE 404 without authoritative ownership does not erase the local 
     await deleting;
     assert.equal(harness.sandbox.readConnectionShareHistory()[0].link, alice.link);
     assert.equal(harness.state.accountRefreshes, 1);
+});
+
+test('quiet reconnect strips repeated Debian MOTD and Last login while preserving prompt and modes', () => {
+    const sandbox = loadFunctions(
+        ['stripTerminalAnsi', 'looksLikeShellPrompt', 'hasLoginBannerMarkers', 'extractQuietReconnectOutput', 'formatQuietReconnectOutput'],
+        {},
+    );
+    const debianBanner = [
+        'Linux localhost 6.12.117+deb13-arm64 #1 SMP Debian 6.12.117-1 (2026-11-12) aarch64',
+        '',
+        'The programs included with the Debian GNU/Linux system are free software;',
+        'the exact distribution terms for each program are described in the',
+        'individual files in /usr/share/doc/*/copyright.',
+        '',
+        'Debian GNU/Linux comes with ABSOLUTELY NO WARRANTY, to the extent',
+        'permitted by applicable law.',
+        'Last login: Fri Dec 18 09:03:28 2026 from 138.2.13.40',
+        '\x1b[?2004hroot@localhost:~# ',
+    ].join('\r\n');
+
+    const extracted = sandbox.extractQuietReconnectOutput(debianBanner);
+    assert.equal(extracted.filtered, true);
+    assert.equal(extracted.hasPrompt, true);
+    assert.equal(extracted.output, '\x1b[?2004hroot@localhost:~# ');
+
+    // Same prompt on current terminal line is redrawn cleanly in place without adding blank lines.
+    const samePromptSession = {
+        term: {
+            buffer: {
+                active: {
+                    cursorX: 18,
+                    baseY: 0,
+                    cursorY: 0,
+                    getLine: () => ({ translateToString: () => 'root@localhost:~#' }),
+                },
+            },
+        },
+    };
+    assert.equal(
+        sandbox.formatQuietReconnectOutput(samePromptSession, extracted.output),
+        '\r\x1b[2K\x1b[?2004hroot@localhost:~# ',
+    );
+
+    // Different text on current line gets a clean newline before the prompt.
+    const busyLineSession = {
+        term: {
+            buffer: {
+                active: {
+                    cursorX: 4,
+                    baseY: 0,
+                    cursorY: 0,
+                    getLine: () => ({ translateToString: () => 'done' }),
+                },
+            },
+        },
+    };
+    assert.equal(
+        sandbox.formatQuietReconnectOutput(busyLineSession, extracted.output),
+        '\r\n\x1b[?2004hroot@localhost:~# ',
+    );
+
+    // Alternate-screen TUI sessions (e.g. tmux) must pass through completely untouched.
+    const tui = '\x1b[?1049hWelcome to tmux\r\nLast login: now\r\n';
+    const tuiResult = sandbox.extractQuietReconnectOutput(tui);
+    assert.equal(tuiResult.filtered, false);
+    assert.equal(tuiResult.output, tui);
+});
+
+test('heartbeat ignores throttled background intervals and only closes after consecutive unanswered pings', () => {
+    const timers = new Map();
+    let nextTimer = 0;
+    let closed = 0;
+    const sent = [];
+    const ws = {
+        readyState: 1,
+        send: (msg) => sent.push(msg),
+        close: () => { closed++; },
+    };
+    const session = { hostname: 'oci-host', ws, _connected: true, _connectGeneration: 1 };
+    const sandbox = loadFunctions(['sendSessionHeartbeatPing'], {
+        SSH_HEARTBEAT_PONG_TIMEOUT_MS: 12000,
+        SSH_HEARTBEAT_MAX_MISSED: 2,
+        document: { hidden: false },
+        showToast: () => {},
+        setTimeout: (fn) => { timers.set(++nextTimer, fn); return nextTimer; },
+        clearTimeout: (id) => { timers.delete(id); },
+        Date,
+    });
+
+    // First ping sent; simulate normal pong arriving before timeout — even if the
+    // next ping does not run for 60s+, no false disconnect can occur.
+    assert.equal(sandbox.sendSessionHeartbeatPing(session, ws, () => true), true);
+    assert.deepEqual(sent, ['ping']);
+    session._pingPending = false;
+    session._heartbeatMissed = 0;
+    for (const [, fn] of timers) fn();
+    timers.clear();
+    assert.equal(closed, 0);
+
+    // Now simulate genuinely dead socket: 1st timeout triggers a follow-up probe,
+    // and only the 2nd consecutive unanswered timeout closes the socket.
+    assert.equal(sandbox.sendSessionHeartbeatPing(session, ws, () => true), true);
+    assert.equal(sent.length, 2);
+    const firstTimeout = [...timers.values()][0];
+    timers.clear();
+    firstTimeout();
+    assert.equal(closed, 0);
+    assert.equal(sent.length, 3);
+    const secondTimeout = [...timers.values()][0];
+    timers.clear();
+    secondTimeout();
+    assert.equal(closed, 1);
+});
+
+test('hidden tab defers auto-reconnect until visible instead of looping in the background', () => {
+    const sockets = [];
+    let scheduled = 0;
+    const session = {
+        hostname: 'oci-host',
+        sshInfo: 'info',
+        term: { cols: 80, rows: 24, write() {}, scrollToBottom() {}, focus() {} },
+    };
+    const sandbox = loadFunctions(
+        ['connectSession', 'parseTerminalControlMessage', 'clearSessionHeartbeatTimers', 'clearTerminalInputQueue', 'clearTermWriteQueue', 'flushTermWriteQueue', 'isNonRetryableDiagnosisCode'],
+        {
+            sessions: [session],
+            activeIdx: 0,
+            serverInfoModalIdx: -1,
+            TERMINAL_CONTROL_PREFIX: '__WEBSSH_CONTROL__:',
+            SSH_HEARTBEAT_INTERVAL_MS: 15000,
+            document: { hidden: true, getElementById: () => null },
+            WebSocket: function () { this.readyState = 1; this.send = () => {}; this.close = () => {}; sockets.push(this); },
+            buildTerminalWebSocketURL: () => 'ws://same-origin/term',
+            stopTopbarMetricsPolling() {},
+            startTopbarMetricsPolling() {},
+            stopServerInfoNetStream() {},
+            cancelSessionSftpRequests() {},
+            handleRemoteEditorsSessionConnected() {},
+            handleRemoteEditorsSessionDisconnected() {},
+            scheduleSftpWarmup() {},
+            syncTermSize() {},
+            maybeShowFirstServerInfoGuide() {},
+            updateSSHAuthRetryModalForActive() {},
+            updateHostKeyMismatchModalForActive() {},
+            hideLoginDiagnosis() {},
+            showLoginDiagnosis() {},
+            cancelSessionAutoReconnect() {},
+            scheduleSessionAutoReconnect() { scheduled++; },
+            renderTabs() {},
+            renderTermConnBanner() {},
+            showToast() {},
+            addEventListener() {},
+            setTimeout: () => 1,
+            clearTimeout() {},
+            setInterval: () => 1,
+            clearInterval() {},
+            Date,
+        },
+    );
+
+    sandbox.connectSession(session);
+    sockets[0].onmessage({ data: '__WEBSSH_CONTROL__:' + JSON.stringify({ type: 'connection-ready' }) });
+    assert.equal(session._connected, true);
+
+    sockets[0].onclose();
+    assert.equal(session._connected, false);
+    assert.equal(session._connectionState, 'disconnected');
+    assert.equal(session._pendingReconnectOnVisible, true);
+    assert.equal(scheduled, 0);
+    assert.equal(sockets.length, 1);
+});
+
+test('retryable timeout during auto-reconnect keeps retrying without dumping raw red error to terminal', () => {
+    const sockets = [];
+    const termWrites = [];
+    let scheduled = 0;
+    const session = {
+        hostname: '132.145.125.68',
+        sshInfo: 'info',
+        _hasConnectedOnce: true,
+        _autoReconnectAttempts: 1,
+        _quietReconnect: true,
+        term: { cols: 80, rows: 24, write: (d) => termWrites.push(d), scrollToBottom() {}, focus() {} },
+    };
+    const sandbox = loadFunctions(
+        ['connectSession', 'parseTerminalControlMessage', 'clearSessionHeartbeatTimers', 'clearTerminalInputQueue', 'clearTermWriteQueue', 'flushTermWriteQueue', 'isNonRetryableDiagnosisCode', 'isPasswordAuthFailure', 'isSSHPreConnectFailure', 'stripAnsiText'],
+        {
+            sessions: [session],
+            activeIdx: 0,
+            TERMINAL_CONTROL_PREFIX: '__WEBSSH_CONTROL__:',
+            document: { hidden: false, getElementById: () => null },
+            WebSocket: function () { this.readyState = 1; this.send = () => {}; this.close = () => {}; sockets.push(this); },
+            buildTerminalWebSocketURL: () => 'ws://same-origin/term',
+            stopTopbarMetricsPolling() {},
+            stopServerInfoNetStream() {},
+            cancelSessionSftpRequests() {},
+            handleRemoteEditorsSessionDisconnected() {},
+            cancelSessionAutoReconnect() {},
+            scheduleSessionAutoReconnect() { scheduled++; },
+            showSshDisconnected() { termWrites.push('DISCONNECTED_NOTICE'); },
+            showLoginDiagnosis() {},
+            renderTabs() {},
+            renderTermConnBanner() {},
+            showToast() {},
+            addEventListener() {},
+            setTimeout: () => 1,
+            clearTimeout() {},
+            clearInterval() {},
+            Date,
+        },
+    );
+
+    sandbox.connectSession(session);
+    sockets[0].onmessage({
+        data: '__WEBSSH_CONTROL__:' + JSON.stringify({
+            type: 'connection-diagnosis',
+            code: 'timeout',
+            title: '连接超时（服务器无响应）',
+            hint: 'hint',
+            message: 'failed to connect: dial tcp 132.145.125.68:22: i/o timeout',
+        }),
+    });
+    sockets[0].onmessage({ data: '\x1b[31mfailed to connect: dial tcp 132.145.125.68:22: i/o timeout\x1b[0m' });
+    sockets[0].onclose();
+
+    assert.equal(scheduled, 1);
+    assert.deepEqual(termWrites, []);
+});
+
+test('privacy mask reflects real connection state and unlocks directly into quiet reconnect when offline', () => {
+    const mask = { hidden: true };
+    const sub = { textContent: '' };
+    const btn = { textContent: '' };
+    const tv = { classList: { contains: (c) => c === 'active' } };
+    const elements = { privacyBlurMask: mask, privacyBlurSub: sub, privacyBlurBtn: btn, terminalView: tv };
+    const reconnectCalls = [];
+    let focused = 0;
+    const session = { kind: 'ssh', _connected: false, _connectionState: 'disconnected', term: { focus: () => { focused++; } } };
+    const sandbox = loadFunctions(['updatePrivacyMaskUI', 'lockPrivacyMask', 'unlockPrivacyMask'], {
+        document: { getElementById: (id) => elements[id] || null },
+        getActiveSession: () => session,
+        reconnectSshSession: (s, opts) => { reconnectCalls.push({ s, opts }); },
+    });
+
+    sandbox.lockPrivacyMask();
+    assert.equal(mask.hidden, false);
+    assert.match(sub.textContent, /已断开/);
+    assert.equal(btn.textContent, '解锁并重连');
+
+    sandbox.unlockPrivacyMask();
+    assert.equal(mask.hidden, true);
+    assert.equal(reconnectCalls.length, 1);
+    assert.equal(reconnectCalls[0].opts.quiet, true);
+    assert.equal(focused, 1);
+
+    session._connected = true;
+    session._connectionState = 'connected';
+    sandbox.lockPrivacyMask();
+    assert.match(sub.textContent, /保持连接/);
+    assert.equal(btn.textContent, '立即解锁');
 });

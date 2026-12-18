@@ -87,8 +87,8 @@ func normalizeSSHClientAddress(client *SSHClient) {
 	}
 }
 
-const sshConnectTimeout = 5 * time.Second
-const sshSetupTimeout = 12 * time.Second
+const sshConnectTimeout = 15 * time.Second
+const sshSetupTimeout = 25 * time.Second
 
 func tuneInteractiveConn(conn net.Conn) {
 	if tcpConn, ok := conn.(*net.TCPConn); ok {
@@ -371,7 +371,15 @@ func (sclient *SSHClient) Connect(ws *websocket.Conn, timeout time.Duration, clo
 	sclient.ConnectWithReader(ws, timeout, closeTip, ws.ReadMessage)
 }
 
-const defaultTerminalIdleTimeout = 30 * time.Minute
+const defaultTerminalIdleTimeout time.Duration = 0
+
+var (
+	wsKeepAliveInterval     = 25 * time.Second
+	wsKeepAliveWriteTimeout = 10 * time.Second
+	sshKeepAliveInterval    = 25 * time.Second
+	sshKeepAliveTimeout     = 15 * time.Second
+	sshKeepAliveMaxMissed   = 3
+)
 
 func terminalIdleTimeout() time.Duration {
 	raw := strings.TrimSpace(os.Getenv("WEBSSH_IDLE_TIMEOUT_MINUTES"))
@@ -426,6 +434,7 @@ func (sclient *SSHClient) ConnectWithReader(ws *websocket.Conn, timeout time.Dur
 		}
 	}
 
+	doneCh := make(chan struct{})
 	var workers sync.WaitGroup
 	workers.Add(2)
 	go func() {
@@ -484,8 +493,87 @@ func (sclient *SSHClient) ConnectWithReader(ws *websocket.Conn, timeout time.Dur
 		_ = session.Wait()
 		signalStop(stopSSHSession)
 	}()
+	if ws != nil && wsKeepAliveInterval > 0 {
+		wsInterval := wsKeepAliveInterval
+		wsWriteTimeout := wsKeepAliveWriteTimeout
+		workers.Add(1)
+		go func() {
+			defer workers.Done()
+			// Server-initiated WebSocket control Ping frames keep reverse proxies
+			// and NAT gateways alive even when browser background tabs throttle JS timers.
+			ticker := time.NewTicker(wsInterval)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-doneCh:
+					return
+				case <-ticker.C:
+					if err := ws.WriteControl(websocket.PingMessage, nil, time.Now().Add(wsWriteTimeout)); err != nil {
+						signalStop(stopWebSocket)
+						return
+					}
+				}
+			}
+		}()
+	}
+	if sclient.Client != nil && sshKeepAliveInterval > 0 {
+		sshTransport := sclient.Client
+		sshInterval := sshKeepAliveInterval
+		sshTimeout := sshKeepAliveTimeout
+		maxMissed := sshKeepAliveMaxMissed
+		if maxMissed < 1 {
+			maxMissed = 1
+		}
+		workers.Add(1)
+		go func() {
+			defer workers.Done()
+			// SSH protocol-level keepalive keeps stateful firewalls/NAT and sshd
+			// ClientAlive checks satisfied during long idle periods, and detects
+			// silently dropped upstream connections.
+			ticker := time.NewTicker(sshInterval)
+			defer ticker.Stop()
+			missed := 0
+			for {
+				select {
+				case <-doneCh:
+					return
+				case <-ticker.C:
+					replyCh := make(chan error, 1)
+					go func() {
+						_, _, err := sshTransport.SendRequest("keepalive@openssh.com", true, nil)
+						replyCh <- err
+					}()
+					probeTimer := time.NewTimer(sshTimeout)
+				probeWait:
+					for {
+						select {
+						case <-doneCh:
+							probeTimer.Stop()
+							return
+						case err := <-replyCh:
+							probeTimer.Stop()
+							if err != nil {
+								signalStop(stopSSHSession)
+								return
+							}
+							missed = 0
+							break probeWait
+						case <-probeTimer.C:
+							missed++
+							if missed >= maxMissed {
+								signalStop(stopSSHSession)
+								return
+							}
+							probeTimer.Reset(sshTimeout)
+						}
+					}
+				}
+			}
+		}()
+	}
 
 	defer func() {
+		close(doneCh)
 		_ = ws.Close()
 		sclient.Close()
 		workers.Wait()
@@ -494,8 +582,13 @@ func (sclient *SSHClient) ConnectWithReader(ws *websocket.Conn, timeout time.Dur
 		}
 	}()
 
-	stopTimer := time.NewTimer(timeout)
-	defer stopTimer.Stop()
+	var stopTimer *time.Timer
+	var stopTimerCh <-chan time.Time
+	if timeout > 0 {
+		stopTimer = time.NewTimer(timeout)
+		defer stopTimer.Stop()
+		stopTimerCh = stopTimer.C
+	}
 
 	idleDuration := terminalIdleTimeout()
 	var idleTimer *time.Timer
@@ -512,7 +605,7 @@ waitLoop:
 		select {
 		case reason = <-stopCh:
 			break waitLoop
-		case <-stopTimer.C:
+		case <-stopTimerCh:
 			reason = stopTimeout
 			break waitLoop
 		case <-idleCh:

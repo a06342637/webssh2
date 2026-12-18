@@ -59,7 +59,7 @@ func resolveAppVersion() string {
 }
 
 func init() {
-	flag.IntVar(&timeout, "t", 120, "ssh连接超时时间(min)")
+	flag.IntVar(&timeout, "t", 0, "ssh连接超时时间(min, 0表示不限制)")
 	flag.BoolVar(&savePass, "s", true, "保存ssh密码")
 	showFooter = true
 	if envVal, ok := os.LookupEnv("savePass"); ok {

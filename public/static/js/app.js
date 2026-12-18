@@ -584,6 +584,7 @@ var TERM_WRITE_MAX_QUEUE_BYTES = 2 * 1024 * 1024;
 
 function clearTermWriteQueue(session) {
     if (!session) return;
+    if (typeof clearReconnectBannerFilter === 'function') clearReconnectBannerFilter(session, false);
     if (session._writeFrame) {
         if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(session._writeFrame);
         session._writeFrame = 0;
@@ -706,6 +707,9 @@ var _termEncoder = typeof TextEncoder === 'function' ? new TextEncoder() : null;
 function sendTerminalInput(session, data) {
     var ws = session && session.ws;
     if (!ws || ws.readyState !== 1 || !data) return false;
+    if (session._reconnectFilter && session._reconnectFilter.active && typeof flushReconnectBannerFilter === 'function') {
+        flushReconnectBannerFilter(session);
+    }
     if (session._inputQueue && session._inputQueueSocket !== ws) clearTerminalInputQueue(session);
     if (data.length > 16384 || session._inputQueue || ws.bufferedAmount > 262144) {
         if (!session._inputQueue) {
@@ -780,11 +784,12 @@ function showSshDisconnected(session) {
     session._connectionState = 'disconnected';
     clearTerminalInputQueue(session);
     renderTabs();
+    if (typeof updatePrivacyMaskUI === 'function') updatePrivacyMaskUI();
     if (session._disconnectNoticeShown || !session.term) return;
     session._disconnectNoticeShown = true;
     var generation = session._connectGeneration;
     var line = '\x1b[0;38;2;255;77;79m当前 SSH 已断开，按回车自动重新连接。\x1b[0m\r\n';
-    session.term.write('\x1b[?2004l\r\n' + line + line + line, function () {
+    session.term.write('\x1b[?2004l\r\n' + line, function () {
         if (sessions.indexOf(session) >= 0 && session._connectGeneration === generation && session._connectionState === 'disconnected') session.term.scrollToBottom();
     });
 }
@@ -1086,6 +1091,13 @@ function switchTab(idx, userActivated) {
     }
     updateMetricsForActive();
     if (s._connected && (prevIdx !== idx || (!s.sysInfoTimer && !s.sysInfoStartTimer))) startTopbarMetricsPolling(s);
+    if (s._pendingReconnectOnVisible && !s._connected && s._connectionState !== 'connecting' && !s._manualDisconnect) {
+        var privacyMask = document.getElementById('privacyBlurMask');
+        if (!privacyMask || privacyMask.hidden) {
+            reconnectSshSession(s, { quiet: true });
+        }
+    }
+    if (typeof updatePrivacyMaskUI === 'function') updatePrivacyMaskUI();
     updateFontSizeLabel();
     if ((prevIdx !== idx || userActivated) && s.authRetry) s.authRetry.dismissed = false;
     updateSSHAuthRetryModalForActive();
@@ -1536,7 +1548,219 @@ var SSH_STAGE_ORDER = [
 ];
 var SSH_RECONNECT_DELAYS_SEC = [3, 5, 8, 12, 15];
 var SSH_HEARTBEAT_INTERVAL_MS = 15000;
-var SSH_HEARTBEAT_STALE_MS = 42000;
+var SSH_HEARTBEAT_PONG_TIMEOUT_MS = 12000;
+var SSH_HEARTBEAT_MAX_MISSED = 2;
+var RECONNECT_BANNER_SETTLE_MS = 180;
+var RECONNECT_BANNER_FAST_SETTLE_MS = 90;
+var RECONNECT_BANNER_MAX_WAIT_MS = 650;
+var RECONNECT_BANNER_MAX_BYTES = 16384;
+var _termDecoder = typeof TextDecoder === 'function' ? new TextDecoder('utf-8', { fatal: false }) : null;
+
+function isNonRetryableDiagnosisCode(code) {
+    return code === 'auth_failed' ||
+        code === 'invalid_private_key' ||
+        code === 'egress_private_blocked' ||
+        code === 'egress_not_allowlisted' ||
+        code === 'handshake_failed';
+}
+
+function clearSessionHeartbeatTimers(session) {
+    if (!session) return;
+    if (session.heartbeat) {
+        clearInterval(session.heartbeat);
+        session.heartbeat = null;
+    }
+    if (session._heartbeatPongTimer) {
+        clearTimeout(session._heartbeatPongTimer);
+        session._heartbeatPongTimer = null;
+    }
+    session._pingPending = false;
+    session._heartbeatMissed = 0;
+}
+
+function sendSessionHeartbeatPing(session, ws, isCurrentFn) {
+    if (!session || !ws || session.ws !== ws || ws.readyState !== 1) return false;
+    if (typeof isCurrentFn === 'function' && !isCurrentFn()) return false;
+    if (session._pingPending) return false;
+    session._pingPending = true;
+    session._lastPingSentAt = Date.now();
+    try {
+        ws.send('ping');
+    } catch (e) {
+        session._pingPending = false;
+        return false;
+    }
+    if (session._heartbeatPongTimer) clearTimeout(session._heartbeatPongTimer);
+    session._heartbeatPongTimer = setTimeout(function () {
+        session._heartbeatPongTimer = null;
+        if (!session._pingPending || session.ws !== ws || ws.readyState !== 1) return;
+        if (typeof isCurrentFn === 'function' && !isCurrentFn()) return;
+        session._pingPending = false;
+        session._heartbeatMissed = (session._heartbeatMissed || 0) + 1;
+        // Background tabs throttle JS timers heavily; never tear down on a single
+        // throttled wake-up without sending at least one follow-up probe.
+        if (session._heartbeatMissed < SSH_HEARTBEAT_MAX_MISSED) {
+            if (typeof document === 'undefined' || !document.hidden) {
+                sendSessionHeartbeatPing(session, ws, isCurrentFn);
+            }
+            return;
+        }
+        if (typeof document === 'undefined' || !document.hidden) {
+            showToast(session.hostname + ' 心跳超时，正在尝试自动重连…', 'error');
+        }
+        try { ws.close(); } catch (e) { }
+    }, SSH_HEARTBEAT_PONG_TIMEOUT_MS);
+    return true;
+}
+
+function probeSessionConnection(session) {
+    if (!session || session.kind === 'rdp' || !session._connected || !session.ws || session.ws.readyState !== 1) return false;
+    var expectedGen = session._connectGeneration;
+    return sendSessionHeartbeatPing(session, session.ws, function () {
+        return session._connectGeneration === expectedGen && sessions.indexOf(session) !== -1;
+    });
+}
+
+function decodeTermChunksToText(chunks) {
+    if (!chunks || !chunks.length) return '';
+    var parts = [];
+    for (var i = 0; i < chunks.length; i++) {
+        var c = chunks[i];
+        if (typeof c === 'string') parts.push(c);
+        else if (c instanceof Uint8Array) {
+            if (_termDecoder) parts.push(_termDecoder.decode(c, { stream: i < chunks.length - 1 }));
+            else {
+                var s = '';
+                for (var j = 0; j < c.length; j++) s += String.fromCharCode(c[j]);
+                parts.push(s);
+            }
+        }
+    }
+    return parts.join('');
+}
+
+function stripTerminalAnsi(text) {
+    return String(text || '')
+        .replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, '')
+        .replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, '')
+        .replace(/\x1b[@-Z\\-_]/g, '');
+}
+
+function looksLikeShellPrompt(line) {
+    var clean = stripTerminalAnsi(line).replace(/\r/g, '').trimEnd();
+    if (!clean || clean.length > 160) return false;
+    return /[#\$%>❯➜]\s*$/.test(clean);
+}
+
+function hasLoginBannerMarkers(plainText) {
+    if (!plainText) return false;
+    return /(?:^|\n)\s*last login:/i.test(plainText) ||
+        /\b(debian gnu\/linux|welcome to ubuntu|welcome to alpine|welcome to |absolutely no warranty|free software|system information as of|exact distribution terms|activate the web console|remote control is enabled)\b/i.test(plainText) ||
+        /(?:^|\n)\s*linux\s+\S+\s+\d+\.\d+/i.test(plainText);
+}
+
+function extractQuietReconnectOutput(rawText) {
+    var raw = String(rawText || '');
+    if (!raw) return { filtered: false, output: '', hasPrompt: false };
+    // Never touch alternate-screen / full-screen TUI sessions (e.g. tmux auto-attach).
+    if (/\x1b\[\?(?:1049|1047|47)h|\x1b\[2J/.test(raw)) {
+        return { filtered: false, output: raw, hasPrompt: false };
+    }
+    var lastNewline = raw.lastIndexOf('\n');
+    if (lastNewline < 0) {
+        return { filtered: false, output: raw, hasPrompt: looksLikeShellPrompt(raw) };
+    }
+    var prefix = raw.slice(0, lastNewline + 1);
+    var tail = raw.slice(lastNewline + 1);
+    var plainPrefix = stripTerminalAnsi(prefix).replace(/\r/g, '');
+    if (!hasLoginBannerMarkers(plainPrefix)) {
+        return { filtered: false, output: raw, hasPrompt: looksLikeShellPrompt(tail) };
+    }
+    var tailIsPrompt = looksLikeShellPrompt(tail);
+    var lastLoginMatches = plainPrefix.match(/(?:^|\n)[^\n]*last login:[^\n]*/gi);
+    if (!tailIsPrompt && !lastLoginMatches) {
+        return { filtered: false, output: raw, hasPrompt: false };
+    }
+    var preservedModes = '';
+    if (prefix.indexOf('\x1b[?2004h') >= 0 && tail.indexOf('\x1b[?2004h') < 0) {
+        preservedModes += '\x1b[?2004h';
+    }
+    return {
+        filtered: true,
+        output: preservedModes + tail,
+        hasPrompt: tailIsPrompt
+    };
+}
+
+function formatQuietReconnectOutput(session, output) {
+    if (!output) return '';
+    if (!session || !session.term || !session.term.buffer || !session.term.buffer.active) return output;
+    var buf = session.term.buffer.active;
+    var cursorX = typeof buf.cursorX === 'number' ? buf.cursorX : 0;
+    if (cursorX <= 0) return output;
+    var lineObj = typeof buf.getLine === 'function' ? buf.getLine((buf.baseY || 0) + (buf.cursorY || 0)) : null;
+    var currentLine = lineObj && typeof lineObj.translateToString === 'function' ? lineObj.translateToString(true) : '';
+    var newPlain = stripTerminalAnsi(output).replace(/\r/g, '').trim();
+    if (newPlain && currentLine.trim() === newPlain) {
+        // Current line already shows the exact same shell prompt — redraw cleanly in place.
+        return '\r\x1b[2K' + output;
+    }
+    if (output.charAt(0) !== '\r' && output.charAt(0) !== '\n') {
+        return '\r\n' + output;
+    }
+    return output;
+}
+
+function clearReconnectBannerFilter(session, flushRemaining) {
+    if (!session || !session._reconnectFilter) return;
+    var filter = session._reconnectFilter;
+    if (filter.timer) { clearTimeout(filter.timer); filter.timer = null; }
+    if (filter.maxTimer) { clearTimeout(filter.maxTimer); filter.maxTimer = null; }
+    session._reconnectFilter = null;
+    if (flushRemaining && filter.chunks && filter.chunks.length) {
+        var raw = decodeTermChunksToText(filter.chunks);
+        var result = extractQuietReconnectOutput(raw);
+        var out = result.filtered ? formatQuietReconnectOutput(session, result.output) : formatQuietReconnectOutput(session, raw);
+        if (out) enqueueTermWrite(session, out);
+    }
+}
+
+function flushReconnectBannerFilter(session) {
+    clearReconnectBannerFilter(session, true);
+}
+
+function startReconnectBannerFilter(session) {
+    clearReconnectBannerFilter(session, false);
+    session._reconnectFilter = {
+        active: true,
+        chunks: [],
+        totalBytes: 0,
+        timer: null,
+        maxTimer: setTimeout(function () {
+            flushReconnectBannerFilter(session);
+        }, RECONNECT_BANNER_MAX_WAIT_MS)
+    };
+}
+
+function bufferQuietReconnectChunk(session, chunk) {
+    var filter = session && session._reconnectFilter;
+    if (!filter || !filter.active) return false;
+    var size = (chunk instanceof Uint8Array) ? chunk.byteLength : String(chunk || '').length;
+    filter.chunks.push(chunk);
+    filter.totalBytes += size;
+    if (filter.totalBytes >= RECONNECT_BANNER_MAX_BYTES) {
+        flushReconnectBannerFilter(session);
+        return true;
+    }
+    if (filter.timer) clearTimeout(filter.timer);
+    var preview = decodeTermChunksToText(filter.chunks);
+    var parsed = extractQuietReconnectOutput(preview);
+    var delay = (parsed.filtered && parsed.hasPrompt) ? RECONNECT_BANNER_FAST_SETTLE_MS : RECONNECT_BANNER_SETTLE_MS;
+    filter.timer = setTimeout(function () {
+        flushReconnectBannerFilter(session);
+    }, delay);
+    return true;
+}
 
 function diagnoseClientConnectionError(rawMessage) {
     var raw = String(rawMessage || '').trim();
@@ -1584,6 +1808,7 @@ function cancelSessionAutoReconnect(session) {
     if (!session) return;
     if (session._autoReconnectTimer) {
         clearInterval(session._autoReconnectTimer);
+        clearTimeout(session._autoReconnectTimer);
         session._autoReconnectTimer = null;
     }
     session._autoReconnectCountdown = 0;
@@ -1594,15 +1819,18 @@ function triggerBannerReconnect() {
     if (!s || s.kind === 'rdp') return;
     cancelSessionAutoReconnect(s);
     s._autoReconnectAttempts = 0;
+    s._pendingReconnectOnVisible = false;
     s._connDiagnosis = null;
-    reconnectSshSession(s);
+    reconnectSshSession(s, { quiet: true });
 }
 
 function cancelBannerReconnect() {
     var s = getActiveSession();
     if (!s) return;
     cancelSessionAutoReconnect(s);
+    s._pendingReconnectOnVisible = false;
     s._bannerDismissed = true;
+    if (!s._connected) showSshDisconnected(s);
     renderTabs();
     renderTermConnBanner(s);
 }
@@ -1679,6 +1907,15 @@ function renderTermConnBanner(session) {
 
 function scheduleSessionAutoReconnect(session) {
     if (!session || sessions.indexOf(session) === -1 || session._manualDisconnect) return;
+    if (typeof document !== 'undefined' && document.hidden) {
+        cancelSessionAutoReconnect(session);
+        session._pendingReconnectOnVisible = true;
+        session._connectionState = 'disconnected';
+        renderTabs();
+        renderTermConnBanner(session);
+        if (typeof updatePrivacyMaskUI === 'function') updatePrivacyMaskUI();
+        return;
+    }
     cancelSessionAutoReconnect(session);
     var attempt = (session._autoReconnectAttempts || 0) + 1;
     if (attempt > SSH_RECONNECT_DELAYS_SEC.length) {
@@ -1687,18 +1924,30 @@ function scheduleSessionAutoReconnect(session) {
             hint: '连续 ' + SSH_RECONNECT_DELAYS_SEC.length + ' 次重连均未成功，请检查本地网络或目标服务器状态后手动点击重试。',
             message: ''
         };
+        session._bannerDismissed = false;
+        showSshDisconnected(session);
         renderTabs();
         renderTermConnBanner(session);
         return;
     }
     session._autoReconnectAttempts = attempt;
     session._autoReconnectCountdown = SSH_RECONNECT_DELAYS_SEC[attempt - 1];
+    session._quietReconnect = true;
+    session._connectionState = 'disconnected';
     session._bannerDismissed = false;
     renderTabs();
     renderTermConnBanner(session);
     session._autoReconnectTimer = setInterval(function () {
-        if (sessions.indexOf(session) === -1 || session._connected) {
+        if (sessions.indexOf(session) === -1 || session._connected || session._manualDisconnect) {
             cancelSessionAutoReconnect(session);
+            return;
+        }
+        if (typeof document !== 'undefined' && document.hidden) {
+            cancelSessionAutoReconnect(session);
+            session._pendingReconnectOnVisible = true;
+            renderTabs();
+            renderTermConnBanner(session);
+            if (typeof updatePrivacyMaskUI === 'function') updatePrivacyMaskUI();
             return;
         }
         session._autoReconnectCountdown--;
@@ -1714,6 +1963,7 @@ function scheduleSessionAutoReconnect(session) {
 function invalidateSessionConnection(session) {
     if (!session) return;
     session._connectGeneration = (session._connectGeneration || 0) + 1;
+    clearSessionHeartbeatTimers(session);
     cancelSessionAutoReconnect(session);
     clearTerminalInputQueue(session);
     clearTermWriteQueue(session);
@@ -1722,7 +1972,8 @@ function invalidateSessionConnection(session) {
 }
 
 function connectSession(session) {
-    if (session.heartbeat) { clearInterval(session.heartbeat); session.heartbeat = null; }
+    if (typeof clearSessionHeartbeatTimers === 'function') clearSessionHeartbeatTimers(session);
+    else if (session.heartbeat) { clearInterval(session.heartbeat); session.heartbeat = null; }
     stopTopbarMetricsPolling(session);
     if (session._resizeHandler) {
         removeEventListener('resize', session._resizeHandler);
@@ -1744,8 +1995,12 @@ function connectSession(session) {
     session._connected = false;
     session._connectionState = 'connecting';
     session._disconnectNoticeShown = false;
+    session._pendingReconnectOnVisible = false;
+    var isReconnectAttempt = !!(session._hasConnectedOnce || session._quietReconnect || (session._autoReconnectAttempts || 0) > 0);
     renderTabs();
+    if (typeof updatePrivacyMaskUI === 'function') updatePrivacyMaskUI();
     var failedBeforeConnect = false;
+    var nonRetryableFailure = false;
 
     function isCurrentConnection() {
         return session._connectGeneration === connectionGeneration && sessions.indexOf(session) !== -1;
@@ -1777,19 +2032,29 @@ function connectSession(session) {
 
         function markConnected() {
             if (session._connected) return;
+            var wasQuietReconnect = !!(session._quietReconnect || session._hasConnectedOnce);
             cancelSessionAutoReconnect(session);
             session._autoReconnectAttempts = 0;
+            session._pendingReconnectOnVisible = false;
             session._connDiagnosis = null;
             session._bannerDismissed = false;
             session._connStage = 'ready';
             session._connStageLabel = '连接就绪';
             session._connected = true;
+            session._hasConnectedOnce = true;
+            session._quietReconnect = false;
             session._connectionState = 'connected';
             session._disconnectNoticeShown = false;
             session._lastPongAt = Date.now();
+            session._pingPending = false;
+            session._heartbeatMissed = 0;
+            if (wasQuietReconnect && typeof startReconnectBannerFilter === 'function') {
+                startReconnectBannerFilter(session);
+            }
             hideLoginDiagnosis();
             renderTabs();
             renderTermConnBanner(session);
+            if (typeof updatePrivacyMaskUI === 'function') updatePrivacyMaskUI();
             // A persisted replacement can be removed from the payload as soon
             // as the terminal handshake succeeds.  A one-time decision must
             // remain available to SFTP/editor/sysinfo connections opened by
@@ -1800,20 +2065,18 @@ function connectSession(session) {
             session.authRetry = null;
             updateSSHAuthRetryModalForActive();
             updateHostKeyMismatchModalForActive();
-            showToast(session.hostname + ' 连接成功', 'success');
+            showToast(session.hostname + (wasQuietReconnect ? ' 已自动重连' : ' 连接成功'), 'success');
             maybeShowFirstServerInfoGuide(session);
-            session._lastPingSentAt = Date.now();
-            try { ws.send('ping'); } catch (e) { }
-            session.heartbeat = setInterval(function () {
-                if (!isCurrentConnection() || session.ws !== ws || ws.readyState !== 1) return;
-                if (session._lastPongAt && Date.now() - session._lastPongAt > SSH_HEARTBEAT_STALE_MS) {
-                    showToast(session.hostname + ' 心跳超时，正在尝试自动重连…', 'error');
-                    try { ws.close(); } catch (e) { }
-                    return;
-                }
+            if (typeof sendSessionHeartbeatPing === 'function') {
+                sendSessionHeartbeatPing(session, ws, isCurrentConnection);
+                session.heartbeat = setInterval(function () {
+                    if (!isCurrentConnection() || session.ws !== ws || ws.readyState !== 1) return;
+                    sendSessionHeartbeatPing(session, ws, isCurrentConnection);
+                }, SSH_HEARTBEAT_INTERVAL_MS);
+            } else {
                 session._lastPingSentAt = Date.now();
                 try { ws.send('ping'); } catch (e) { }
-            }, SSH_HEARTBEAT_INTERVAL_MS);
+            }
             startTopbarMetricsPolling(session);
             if (serverInfoModalIdx >= 0 && sessions[serverInfoModalIdx] === session) {
                 fetchSysInfoFor(session);
@@ -1821,7 +2084,10 @@ function connectSession(session) {
             }
             syncTermSize(session, true);
             if (sessions[activeIdx] === session && session.term) {
-                try { session.term.scrollToBottom(); session.term.focus(); } catch (e) { }
+                var mask = document.getElementById('privacyBlurMask');
+                if (!mask || mask.hidden) {
+                    try { session.term.scrollToBottom(); session.term.focus(); } catch (e) { }
+                }
             }
             handleRemoteEditorsSessionConnected(session);
             scheduleSftpWarmup(session);
@@ -1846,6 +2112,12 @@ function connectSession(session) {
         ws.onmessage = function (e) {
             if (!isCurrentConnection() || session.ws !== ws) return;
             session._lastPongAt = Date.now();
+            session._pingPending = false;
+            session._heartbeatMissed = 0;
+            if (session._heartbeatPongTimer) {
+                clearTimeout(session._heartbeatPongTimer);
+                session._heartbeatPongTimer = null;
+            }
             var isText = typeof e.data === 'string';
             var controlMessage = isText ? parseTerminalControlMessage(e.data) : null;
             if (controlMessage && controlMessage.type === 'pong') {
@@ -1869,14 +2141,18 @@ function connectSession(session) {
                     hint: controlMessage.hint || '',
                     message: controlMessage.message || ''
                 };
+                if (typeof isNonRetryableDiagnosisCode === 'function' && isNonRetryableDiagnosisCode(diag.code)) {
+                    nonRetryableFailure = true;
+                }
                 session._connDiagnosis = diag;
                 session._bannerDismissed = false;
-                showLoginDiagnosis(diag);
+                if (!isReconnectAttempt) showLoginDiagnosis(diag);
                 renderTermConnBanner(session);
                 return;
             }
             if (controlMessage && controlMessage.type === 'connection-error') {
                 failedBeforeConnect = true;
+                nonRetryableFailure = true;
                 var errDiag = diagnoseClientConnectionError(controlMessage.message);
                 session._connDiagnosis = errDiag;
                 session._bannerDismissed = false;
@@ -1887,6 +2163,7 @@ function connectSession(session) {
             }
             if (controlMessage && controlMessage.type === 'host-key-mismatch') {
                 failedBeforeConnect = true;
+                nonRetryableFailure = true;
                 handleHostKeyMismatch(session, controlMessage);
                 return;
             }
@@ -1898,17 +2175,26 @@ function connectSession(session) {
             if (!session._connected) {
                 if (isText && isPasswordAuthFailure(e.data, session)) {
                     failedBeforeConnect = true;
+                    nonRetryableFailure = true;
                     session.term.write(terminalData);
                     handleSSHAuthFailure(session, e.data);
                     return;
                 }
                 if (isText && isSSHPreConnectFailure(e.data)) {
                     failedBeforeConnect = true;
-                    session.term.write(terminalData);
-                    showToast(session.hostname + ' 连接失败：' + stripAnsiText(e.data), 'error');
+                    // During auto/quiet reconnects, keep transient dial/timeout errors out of
+                    // terminal history so they do not clutter the screen; diagnosis stays in banner.
+                    if (!isReconnectAttempt || nonRetryableFailure) {
+                        session.term.write(terminalData);
+                        showToast(session.hostname + ' 连接失败：' + stripAnsiText(e.data), 'error');
+                    }
                     return;
                 }
                 markConnected();
+            }
+            if (session._reconnectFilter && session._reconnectFilter.active && typeof bufferQuietReconnectChunk === 'function') {
+                bufferQuietReconnectChunk(session, terminalData);
+                return;
             }
             enqueueTermWrite(session, terminalData);
         };
@@ -1917,10 +2203,12 @@ function connectSession(session) {
         // direct endpoint can fall back to the page's same-origin WebSocket.
         ws.onerror = function () {};
         ws.onclose = function () {
+            if (typeof clearReconnectBannerFilter === 'function') clearReconnectBannerFilter(session, true);
             flushTermWriteQueue(session);
             if (transportTimer) { clearTimeout(transportTimer); transportTimer = null; }
             if (!isCurrentConnection() || session.ws !== ws) return;
-            if (session.heartbeat) { clearInterval(session.heartbeat); session.heartbeat = null; }
+            if (typeof clearSessionHeartbeatTimers === 'function') clearSessionHeartbeatTimers(session);
+            else if (session.heartbeat) { clearInterval(session.heartbeat); session.heartbeat = null; }
             stopTopbarMetricsPolling(session);
             if (!session._connected && !failedBeforeConnect && !isFallback && canFallback) {
                 showToast('终端专用直连地址不可用，正在改用当前网站连接…', 'info');
@@ -1930,15 +2218,34 @@ function connectSession(session) {
             var wasConnected = session._connected;
             session._connected = false;
             session.ws = null;
+            var isHidden = typeof document !== 'undefined' && document.hidden;
+            var canAutoRecover = !session._manualDisconnect && !nonRetryableFailure && sessions.indexOf(session) !== -1 && (wasConnected || (session._autoReconnectAttempts || 0) > 0);
+            if (canAutoRecover && isHidden) {
+                // Never run background reconnect loops while tab is hidden (prevents repeated
+                // remote logins / MOTD spam). Defer cleanly until the user returns to this tab.
+                session._connectionState = 'disconnected';
+                session._pendingReconnectOnVisible = true;
+                session._quietReconnect = true;
+                if (wasConnected && session.hostKeyDecision) clearHostKeyDecision(session);
+                stopServerInfoNetStream(session);
+                cancelSessionSftpRequests(session, false, true);
+                handleRemoteEditorsSessionDisconnected(session);
+                renderTabs();
+                renderTermConnBanner(session);
+                if (typeof updatePrivacyMaskUI === 'function') updatePrivacyMaskUI();
+                return;
+            }
             var silentSelfHeal = wasConnected && !session._manualDisconnect && sessions.indexOf(session) !== -1 && (session._autoReconnectAttempts || 0) === 0;
             if (silentSelfHeal) {
                 session._connectionState = 'connecting';
                 session._connStage = 'ws';
                 session._connStageLabel = '网络瞬断，正在静默自愈重连…';
                 session._autoReconnectAttempts = 1;
+                session._quietReconnect = true;
                 session._bannerDismissed = false;
                 renderTabs();
                 renderTermConnBanner(session);
+                if (typeof updatePrivacyMaskUI === 'function') updatePrivacyMaskUI();
                 if (session.hostKeyDecision) clearHostKeyDecision(session);
                 stopServerInfoNetStream(session);
                 cancelSessionSftpRequests(session, false, true);
@@ -1946,15 +2253,27 @@ function connectSession(session) {
                 session._autoReconnectTimer = setTimeout(function () {
                     session._autoReconnectTimer = null;
                     if (sessions.indexOf(session) === -1 || session._connected || session._manualDisconnect) return;
+                    if (typeof document !== 'undefined' && document.hidden) {
+                        session._pendingReconnectOnVisible = true;
+                        session._connectionState = 'disconnected';
+                        renderTabs();
+                        renderTermConnBanner(session);
+                        if (typeof updatePrivacyMaskUI === 'function') updatePrivacyMaskUI();
+                        return;
+                    }
                     startSessionConnection(session);
                 }, 1200);
                 return;
             }
-            showSshDisconnected(session);
             if (wasConnected && session.hostKeyDecision) clearHostKeyDecision(session);
             stopServerInfoNetStream(session);
             cancelSessionSftpRequests(session, false, true);
             handleRemoteEditorsSessionDisconnected(session);
+            if (!wasConnected && !nonRetryableFailure && (session._autoReconnectAttempts || 0) > 0 && !session._manualDisconnect) {
+                scheduleSessionAutoReconnect(session);
+                return;
+            }
+            showSshDisconnected(session);
             if (wasConnected && sessions.indexOf(session) !== -1) {
                 showToast(session.hostname + ' 连接已断开', 'info');
                 var sftpPanel = document.getElementById('sftpPanel');
@@ -1966,16 +2285,12 @@ function connectSession(session) {
                 }
             }
             if (!wasConnected && !failedBeforeConnect) {
-                if (session._autoReconnectAttempts > 0 && !session._manualDisconnect) {
-                    scheduleSessionAutoReconnect(session);
-                } else {
-                    var fallbackDiag = session._connDiagnosis || diagnoseClientConnectionError('connection refused or network timeout');
-                    session._connDiagnosis = fallbackDiag;
-                    session._bannerDismissed = false;
-                    showLoginDiagnosis(fallbackDiag);
-                    renderTermConnBanner(session);
-                    showToast(session.hostname + ' ' + fallbackDiag.title, 'error');
-                }
+                var fallbackDiag = session._connDiagnosis || diagnoseClientConnectionError('connection refused or network timeout');
+                session._connDiagnosis = fallbackDiag;
+                session._bannerDismissed = false;
+                if (!isReconnectAttempt) showLoginDiagnosis(fallbackDiag);
+                renderTermConnBanner(session);
+                showToast(session.hostname + ' ' + fallbackDiag.title, 'error');
             } else {
                 renderTermConnBanner(session);
             }
@@ -2163,7 +2478,7 @@ function reconnectTab() {
     reconnectSshSession(s);
 }
 
-function reconnectSshSession(s) {
+function reconnectSshSession(s, opts) {
     if (!s || s.kind === 'rdp' || sessions.indexOf(s) < 0 || s._connectionState === 'connecting') return false;
     if (!ensureGatewayAccount()) return false;
     if (sftpRemoteSessionId === s.id) hideSftpRemoteModal();
@@ -2174,10 +2489,15 @@ function reconnectSshSession(s) {
     handleRemoteEditorsSessionDisconnected(s);
     if (s.ws) s.ws.close();
     s.ws = null;
+    s._manualDisconnect = false;
+    s._autoReconnectAttempts = 0;
+    s._pendingReconnectOnVisible = false;
+    s._connDiagnosis = null;
+    s._quietReconnect = !!((opts && opts.quiet) || s._hasConnectedOnce);
     s._connected = false;
     s._connectionState = 'connecting';
     renderTabs();
-    if (s.heartbeat) { clearInterval(s.heartbeat); s.heartbeat = null; }
+    if (typeof updatePrivacyMaskUI === 'function') updatePrivacyMaskUI();
     stopTopbarMetricsPolling(s);
     showToast('重新连接 ' + s.hostname + '...', 'info');
     return startSessionConnection(s);
@@ -11544,9 +11864,14 @@ if (categoryNameEl) categoryNameEl.addEventListener('keydown', function (e) {
 
     // Trigger immediate reconnect when network recovers from offline state
     window.addEventListener('online', function () {
+        if (typeof document !== 'undefined' && document.hidden) return;
+        var active = typeof getActiveSession === 'function' ? getActiveSession() : null;
         sessions.forEach(function (s) {
-            if (s && s.kind !== 'rdp' && !s._connected && s._autoReconnectTimer && !s._manualDisconnect) {
+            if (!s || s.kind === 'rdp' || s._connected || s._connectionState === 'connecting' || s._manualDisconnect) return;
+            if (s._autoReconnectTimer || (s === active && s._pendingReconnectOnVisible)) {
                 cancelSessionAutoReconnect(s);
+                s._pendingReconnectOnVisible = false;
+                s._quietReconnect = true;
                 startSessionConnection(s);
             }
         });
@@ -11943,10 +12268,33 @@ function confirmDangerGuard() {
     if (typeof cb === 'function') cb();
 }
 
+function updatePrivacyMaskUI() {
+    var sub = document.getElementById('privacyBlurSub');
+    var btn = document.getElementById('privacyBlurBtn');
+    if (!sub && !btn) return;
+    var s = typeof getActiveSession === 'function' ? getActiveSession() : null;
+    if (!s || s.kind === 'rdp') {
+        if (sub) sub.textContent = '会话仍在后台运行 · 点击任意处或按任意键恢复现场';
+        if (btn) btn.textContent = '立即解锁';
+        return;
+    }
+    if (s._connected) {
+        if (sub) sub.textContent = 'SSH 会话仍在后台保持连接 · 点击任意处或按任意键恢复现场';
+        if (btn) btn.textContent = '立即解锁';
+    } else if (s._connectionState === 'connecting') {
+        if (sub) sub.textContent = 'SSH 会话正在重新连接 · 点击任意处或按任意键查看现场';
+        if (btn) btn.textContent = '立即解锁';
+    } else {
+        if (sub) sub.textContent = 'SSH 会话已断开 · 点击任意处或按任意键解锁并自动重连';
+        if (btn) btn.textContent = '解锁并重连';
+    }
+}
+
 function lockPrivacyMask() {
     var mask = document.getElementById('privacyBlurMask');
     var tv = document.getElementById('terminalView');
     if (!mask || !tv || !tv.classList.contains('active')) return;
+    updatePrivacyMaskUI();
     mask.hidden = false;
 }
 
@@ -11955,6 +12303,9 @@ function unlockPrivacyMask() {
     if (!mask || mask.hidden) return;
     mask.hidden = true;
     var s = typeof getActiveSession === 'function' ? getActiveSession() : null;
+    if (s && s.kind !== 'rdp' && !s._connected && s._connectionState !== 'connecting' && !s._manualDisconnect) {
+        reconnectSshSession(s, { quiet: true });
+    }
     if (s && s.term) try { s.term.focus(); } catch (e) { }
 }
 
@@ -12021,29 +12372,77 @@ function unlockPrivacyMask() {
         }, { passive: true });
     }
 
-    // Auto-blur privacy mask if user leaves tab hidden for > 3 minutes
+    // Auto-blur privacy mask if user leaves tab hidden for > 3 minutes,
+    // probe live SSH sockets on return, and resume deferred background reconnects.
     var hiddenAt = 0;
     document.addEventListener('visibilitychange', function () {
         if (document.hidden) {
             hiddenAt = Date.now();
-        } else if (hiddenAt && Date.now() - hiddenAt > 180000) {
-            hiddenAt = 0;
-            lockPrivacyMask();
-        } else {
-            hiddenAt = 0;
+            return;
+        }
+        var wasHiddenLong = !!(hiddenAt && Date.now() - hiddenAt > 180000);
+        hiddenAt = 0;
+        if (wasHiddenLong) lockPrivacyMask();
+        if (Array.isArray(sessions)) {
+            sessions.forEach(function (s) {
+                if (s && s.kind !== 'rdp' && s._connected && s.ws && s.ws.readyState === 1) {
+                    probeSessionConnection(s);
+                }
+            });
+        }
+        var mask = document.getElementById('privacyBlurMask');
+        var maskVisible = !!(mask && !mask.hidden);
+        if (maskVisible) {
+            updatePrivacyMaskUI();
+            return;
+        }
+        var active = typeof getActiveSession === 'function' ? getActiveSession() : null;
+        if (active && active.kind !== 'rdp' && active._pendingReconnectOnVisible && !active._connected && active._connectionState !== 'connecting' && !active._manualDisconnect) {
+            reconnectSshSession(active, { quiet: true });
         }
     });
 
-    // Shortcuts: Ctrl+Shift+Z (Zen Mode), Ctrl+Shift+P (Privacy Lock), Enter to unlock privacy mask
+    function hasOpenOverlayModal() {
+        return !!document.querySelector('.modal-overlay.show, .modal.show, .modal-bg.show, .settings-drawer.open');
+    }
+
+    function isNonTerminalFormControl(target) {
+        if (!target || !target.tagName) return false;
+        if (target.classList && target.classList.contains('xterm-helper-textarea')) return false;
+        var tag = target.tagName.toUpperCase();
+        return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || tag === 'BUTTON' || !!target.isContentEditable;
+    }
+
+    // Shortcuts: Ctrl+Shift+Z (Zen Mode), Ctrl+Shift+P (Privacy Lock),
+    // any non-modifier key to unlock privacy mask, and global Enter to reconnect disconnected SSH tabs.
     window.addEventListener('keydown', function (event) {
         if (event.isComposing) return;
         var mask = document.getElementById('privacyBlurMask');
         if (mask && !mask.hidden) {
-            if (event.key === 'Enter' || event.key === 'Escape') {
+            var ignoreKey = event.key === 'Shift' || event.key === 'Control' || event.key === 'Alt' || event.key === 'Meta' || event.key === 'CapsLock' || event.key === 'Tab';
+            if (!ignoreKey && !event.ctrlKey && !event.metaKey && !event.altKey) {
                 event.preventDefault();
+                event.stopPropagation();
                 unlockPrivacyMask();
             }
             return;
+        }
+        if (event.key === 'Enter' && !event.repeat && !event.shiftKey && !event.ctrlKey && !event.metaKey && !event.altKey) {
+            var tvEnter = document.getElementById('terminalView');
+            if (tvEnter && tvEnter.classList.contains('active') && !hasOpenOverlayModal() && !isNonTerminalFormControl(event.target)) {
+                var sftpPanelEnter = document.getElementById('sftpPanel');
+                var inSftpNav = !!(sftpPanelEnter && sftpPanelEnter.classList.contains('open') && sftpPanelEnter.querySelector('.sftp-row.kb-active'));
+                var activeEnter = typeof getActiveSession === 'function' ? getActiveSession() : null;
+                if (!inSftpNav && activeEnter && activeEnter.kind !== 'rdp' && activeEnter._connectionState === 'disconnected') {
+                    var inXterm = event.target && event.target.classList && event.target.classList.contains('xterm-helper-textarea');
+                    if (!inXterm) {
+                        event.preventDefault();
+                        event.stopPropagation();
+                        triggerBannerReconnect();
+                        return;
+                    }
+                }
+            }
         }
         var mod = (event.ctrlKey && !event.metaKey) || (event.metaKey && !event.ctrlKey);
         var key = String(event.key || '').toLowerCase();
