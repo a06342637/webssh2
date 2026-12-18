@@ -276,7 +276,7 @@ func SysInfoNetWs(c *gin.Context) *ResponseBody {
 		responseBody.Msg = err.Error()
 		return &responseBody
 	}
-	if err := sshClient.GenerateClient(); err != nil {
+	if err := sshClient.GenerateClientContext(monitorContext); err != nil {
 		writeSysInfoNetMessage(wsConn, &wsWriteMu, &ResponseBody{Msg: err.Error()})
 		responseBody.Msg = err.Error()
 		return &responseBody

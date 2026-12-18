@@ -11,8 +11,6 @@ import (
 	"strings"
 	"sync"
 	"time"
-
-	"golang.org/x/net/proxy"
 )
 
 // RelayKind 是 RDP 流量到达目标机之前经过的中转方式。
@@ -110,7 +108,7 @@ func (d *RDPDialer) Dial(ctx context.Context, host string, port int) (net.Conn, 
 
 	if !d.Relay.Enabled() {
 		dialer := &net.Dialer{Timeout: rdpDialTimeout, KeepAlive: 30 * time.Second, FallbackDelay: 100 * time.Millisecond}
-		conn, err := DialEgressContext(ctx, dialer, "tcp", addr)
+		conn, err := DialOutboundContext(ctx, dialer, "tcp", addr)
 		if err != nil {
 			return nil, noop, fmt.Errorf("连接 %s 失败: %w", addr, err)
 		}
@@ -138,26 +136,17 @@ func (d *RDPDialer) Dial(ctx context.Context, host string, port int) (net.Conn, 
 
 func (d *RDPDialer) dialViaSocks5(ctx context.Context, addr string) (dialResult, error) {
 	relay := d.Relay
-	proxyAddr := net.JoinHostPort(relay.Host, strconv.Itoa(relay.Port))
-	var auth *proxy.Auth
-	if strings.TrimSpace(relay.Username) != "" {
-		auth = &proxy.Auth{User: relay.Username, Password: relay.Password}
-	}
-	base := &net.Dialer{Timeout: rdpDialTimeout, KeepAlive: 30 * time.Second}
-	if host, _, err := net.SplitHostPort(addr); err == nil {
-		if _, err := ValidateEgressTarget(ctx, host); err != nil {
-			return dialResult{}, fmt.Errorf("目标地址被安全策略拒绝: %w", err)
-		}
-	}
-	dialer, err := proxy.SOCKS5("tcp", proxyAddr, auth, egressContextDialer{base: base})
+	targetHost, targetPortText, err := net.SplitHostPort(addr)
 	if err != nil {
-		return dialResult{}, fmt.Errorf("创建 SOCKS5 中转失败: %w", err)
+		return dialResult{}, fmt.Errorf("目标地址无效: %w", err)
 	}
-	contextDialer, ok := dialer.(proxy.ContextDialer)
-	if !ok {
-		return dialResult{}, fmt.Errorf("SOCKS5 中转不支持带超时的拨号")
+	targetPort, err := strconv.Atoi(targetPortText)
+	if err != nil {
+		return dialResult{}, fmt.Errorf("目标端口无效: %w", err)
 	}
-	conn, err := contextDialer.DialContext(ctx, "tcp", addr)
+	proxyAddr := net.JoinHostPort(relay.Host, strconv.Itoa(relay.Port))
+	base := &net.Dialer{Timeout: rdpDialTimeout, KeepAlive: 30 * time.Second}
+	conn, err := dialViaUserSocks5Context(ctx, base, relay.Host, relay.Port, relay.Username, relay.Password, targetHost, targetPort)
 	if err != nil {
 		return dialResult{}, fmt.Errorf("经 SOCKS5 %s 连接 %s 失败: %w", proxyAddr, addr, err)
 	}
@@ -166,6 +155,15 @@ func (d *RDPDialer) dialViaSocks5(ctx context.Context, addr string) (dialResult,
 }
 
 func (d *RDPDialer) dialViaSSH(ctx context.Context, addr string) (dialResult, error) {
+	targetHost, targetPort, err := net.SplitHostPort(addr)
+	if err != nil {
+		return dialResult{}, fmt.Errorf("目标地址无效: %w", err)
+	}
+	targetIPs, err := ValidateEgressTarget(ctx, targetHost)
+	if err != nil {
+		return dialResult{}, fmt.Errorf("目标地址被安全策略拒绝: %w", err)
+	}
+
 	relay := d.Relay
 	jump := NewSSHClient()
 	jump.Hostname = relay.Host
@@ -180,7 +178,7 @@ func (d *RDPDialer) dialViaSSH(ctx context.Context, addr string) (dialResult, er
 	// 之后指纹变化会直接报错，不会静默接受。
 	jump.HostKeyAction = ""
 
-	if err := jump.GenerateClient(); err != nil {
+	if err := jump.GenerateClientContext(ctx); err != nil {
 		return dialResult{}, fmt.Errorf("连接 SSH 跳板失败: %w", err)
 	}
 
@@ -188,26 +186,32 @@ func (d *RDPDialer) dialViaSSH(ctx context.Context, addr string) (dialResult, er
 		conn net.Conn
 		err  error
 	}
-	done := make(chan dialOutcome, 1)
-	go func() {
-		// x/crypto/ssh 的 Dial 没有 context 版本，用 goroutine + select
-		// 保证外层超时能生效。
-		conn, err := jump.Client.Dial("tcp", addr)
-		done <- dialOutcome{conn: conn, err: err}
-	}()
+	ordered := interleaveIPFamilies(targetIPs)
+	var lastErr error
+	for _, ip := range ordered {
+		pinnedAddr := net.JoinHostPort(ip.String(), targetPort)
+		done := make(chan dialOutcome, 1)
+		go func() {
+			// x/crypto/ssh 的 Dial 没有 context 版本，用 goroutine + select
+			// 保证外层超时能生效。
+			conn, dialErr := jump.Client.Dial("tcp", pinnedAddr)
+			done <- dialOutcome{conn: conn, err: dialErr}
+		}()
 
-	select {
-	case <-ctx.Done():
-		jump.Close()
-		return dialResult{}, fmt.Errorf("经 SSH 跳板连接 %s 超时", addr)
-	case outcome := <-done:
-		if outcome.err != nil {
+		select {
+		case <-ctx.Done():
 			jump.Close()
-			return dialResult{}, fmt.Errorf("SSH 跳板转发到 %s 失败: %w", addr, outcome.err)
+			return dialResult{}, fmt.Errorf("经 SSH 跳板连接 %s 超时", addr)
+		case outcome := <-done:
+			if outcome.err == nil && outcome.conn != nil {
+				tuneInteractiveConn(outcome.conn)
+				return dialResult{conn: outcome.conn, close: jump.Close}, nil
+			}
+			lastErr = outcome.err
 		}
-		tuneInteractiveConn(outcome.conn)
-		return dialResult{conn: outcome.conn, close: jump.Close}, nil
 	}
+	jump.Close()
+	return dialResult{}, fmt.Errorf("SSH 跳板转发到 %s 失败: %w", addr, lastErr)
 }
 
 // ParseRDPDestination 解析 RDCleanPath 里的 "host:port"，缺省端口 3389。

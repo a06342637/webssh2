@@ -1,0 +1,47 @@
+# 可选叠加编排：通过 Cloudflare WARP sidecar 隐匿 WebSSH 建站服务器真实出口 IP。
+#
+# 使用方式（二选一）：
+#   1. 手动叠加启动：docker compose -f docker-compose.yml -f docker-compose.warp.yml up -d
+#   2. 持久化写入 .env：COMPOSE_FILE=docker-compose.yml:docker-compose.warp.yml
+#
+# 说明：
+# - warp 容器仅在 Docker 内部网络监听 1080（不映射宿主机端口），外部无法滥用。
+# - 已默认开启 WEBSSH_REQUIRE_OUTBOUND_PROXY=true（Fail-Closed）：若 WARP 容器未就绪或异常，
+#   WebSSH 将直接拒绝出站连接，绝不回退直连泄露建站机真实 IP。
+
+services:
+  warp:
+    image: caomingjun/warp:latest
+    container_name: webssh-warp
+    restart: unless-stopped
+    device_cgroup_rules:
+      - "c 10:200 rwm"
+    environment:
+      - WARP_SLEEP=2
+      - GOST_ARGS=-L :1080
+    cap_add:
+      - MKNOD
+      - AUDIT_WRITE
+      - NET_ADMIN
+    sysctls:
+      - net.ipv6.conf.all.disable_ipv6=0
+      - net.ipv4.conf.all.src_valid_mark=1
+    volumes:
+      - webssh_warp_data:/var/lib/cloudflare-warp
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS --max-time 5 --socks5-hostname 127.0.0.1:1080 https://www.cloudflare.com/cdn-cgi/trace | grep -q 'warp=on'"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 25s
+
+  webssh:
+    depends_on:
+      warp:
+        condition: service_healthy
+    environment:
+      - WEBSSH_OUTBOUND_PROXY=socks5://warp:1080
+      - WEBSSH_REQUIRE_OUTBOUND_PROXY=true
+
+volumes:
+  webssh_warp_data:

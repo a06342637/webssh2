@@ -327,7 +327,7 @@ func CheckSSH(c *gin.Context) *ResponseBody {
 		responseBody.Msg = err.Error()
 		return &responseBody
 	}
-	err = sshClient.GenerateClient()
+	err = sshClient.GenerateClientContext(c.Request.Context())
 	defer sshClient.Close()
 	if err != nil {
 		fmt.Println(err)

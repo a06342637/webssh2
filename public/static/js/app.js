@@ -1559,8 +1559,10 @@ var _termDecoder = typeof TextDecoder === 'function' ? new TextDecoder('utf-8', 
 function isNonRetryableDiagnosisCode(code) {
     return code === 'auth_failed' ||
         code === 'invalid_private_key' ||
+        code === 'egress_self_blocked' ||
         code === 'egress_private_blocked' ||
         code === 'egress_not_allowlisted' ||
+        code === 'outbound_proxy_required' ||
         code === 'handshake_failed';
 }
 
@@ -1765,6 +1767,15 @@ function bufferQuietReconnectChunk(session, chunk) {
 function diagnoseClientConnectionError(rawMessage) {
     var raw = String(rawMessage || '').trim();
     var lower = raw.toLowerCase();
+    if (lower.indexOf('blocked self/host target') >= 0) {
+        return { title: '安全策略禁止连接 WebSSH 本机地址', hint: '为防止建站服务器被反连或横向渗透，已永久禁止连接回环地址（127.0.0.1 / ::1）、本机网卡、容器宿主机网关、建站机自身公网 IP 及当前站点域名。', message: raw };
+    }
+    if (lower.indexOf('outbound proxy required') >= 0) {
+        return { title: '服务端强制出口代理未配置', hint: '服务端已开启 WEBSSH_REQUIRE_OUTBOUND_PROXY=true，为防止暴露真实 IP 已拒绝直连，请配置 WEBSSH_OUTBOUND_PROXY。', message: raw };
+    }
+    if (lower.indexOf('outbound proxy unavailable') >= 0 || lower.indexOf('invalid webssh_outbound_proxy') >= 0) {
+        return { title: '服务端出口代理不可用（已阻止直连防泄露 IP）', hint: '请检查 WARP sidecar 容器或服务端出口代理（SOCKS5/HTTP）是否正常运行。', message: raw };
+    }
     if (lower.indexOf('blocked private/internal') >= 0) {
         return { title: '安全策略拦截了内网/私有地址', hint: '服务端已开启私网拦截 (WEBSSH_BLOCK_PRIVATE_TARGETS=true)，禁止访问 127.0.0.1 或局域网地址。', message: raw };
     }

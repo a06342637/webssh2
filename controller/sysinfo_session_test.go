@@ -77,6 +77,7 @@ func TestSysInfoSamplingUsesElapsedTimeAndCachedStaticMetadata(t *testing.T) {
 }
 
 func TestSysInfoEndpointReusesSSHAndSkipsRepeatedStaticCommands(t *testing.T) {
+	core.AllowLoopbackTargetsForTest(t)
 	_, key, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
 		t.Fatal(err)

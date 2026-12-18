@@ -19,6 +19,27 @@ func DiagnoseConnectionError(err error) ConnectionErrorDiagnosis {
 	lower := strings.ToLower(raw)
 
 	switch {
+	case strings.Contains(lower, "blocked self/host target"):
+		return ConnectionErrorDiagnosis{
+			Code:    "egress_self_blocked",
+			Title:   "安全策略禁止连接 WebSSH 本机地址",
+			Hint:    "为防止建站服务器被反连或横向渗透，已永久禁止连接回环地址（127.0.0.1 / ::1）、本机网卡、容器宿主机网关、建站机自身公网 IP 及当前站点域名。",
+			Message: raw,
+		}
+	case strings.Contains(lower, "outbound proxy required"):
+		return ConnectionErrorDiagnosis{
+			Code:    "outbound_proxy_required",
+			Title:   "服务端强制出口代理未配置",
+			Hint:    "服务端已开启 WEBSSH_REQUIRE_OUTBOUND_PROXY=true，为防止暴露建站服务器真实 IP 已拒绝直连。请在服务端配置 WEBSSH_OUTBOUND_PROXY（例如 WARP sidecar 或 SOCKS5/HTTP 代理）。",
+			Message: raw,
+		}
+	case strings.Contains(lower, "outbound proxy unavailable"), strings.Contains(lower, "invalid webssh_outbound_proxy"):
+		return ConnectionErrorDiagnosis{
+			Code:    "outbound_proxy_unavailable",
+			Title:   "服务端出口代理不可用（已阻止直连防泄露 IP）",
+			Hint:    "当前无法通过服务端配置的出口代理建立连接。为避免泄露建站机真实 IP，系统已中止直连回退；请检查 WARP 容器或出口代理服务是否正常运行。",
+			Message: raw,
+		}
 	case strings.Contains(lower, "blocked private/internal"):
 		return ConnectionErrorDiagnosis{
 			Code:    "egress_private_blocked",

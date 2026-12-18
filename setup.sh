@@ -198,6 +198,15 @@ while :; do
     fi
 done
 
+# 检测宿主机全局单播 IPv4/IPv6（供 WEBSSH_SELF_HOSTS 防本机自连使用）。
+detect_host_global_ips() {
+    if command -v ip >/dev/null 2>&1; then
+        ip -o addr show scope global 2>/dev/null | awk '{print $4}' | cut -d/ -f1 | sort -u | tr '\n' ',' | sed 's/,$//'
+        return 0
+    fi
+    return 0
+}
+
 # ── 5. 页面内更新 ─────────────────────────────────────────────────────────────
 echo ""
 echo "  [页面内更新说明] 启用后管理员可以在设置里执行 git pull + docker compose up -d --build。"
@@ -209,6 +218,57 @@ if [ "$UPDATE_INPUT" = "y" ] || [ "$UPDATE_INPUT" = "Y" ]; then
 else
     ENABLE_SELF_UPDATE=false
 fi
+
+# ── 6. 出口 IP 隐匿与本机自连防护 ──────────────────────────────────────────────
+echo ""
+echo "  [本机与内网防护说明] WebSSH 默认禁止连接内网 IP，且永久禁止任何形式的“自己连自己”。"
+DETECTED_SELF_HOSTS=$(detect_host_global_ips || true)
+if [ -n "$DETECTED_SELF_HOSTS" ]; then
+    echo "  已自动检测到本机网卡全局 IP: ${DETECTED_SELF_HOSTS}"
+fi
+printf "补充需要硬禁的建站机域名或公网 IP（逗号分隔，直接回车使用自动检测）: "
+IFS= read -r EXTRA_SELF_HOSTS
+SELF_HOSTS_VALUE="$DETECTED_SELF_HOSTS"
+if [ -n "$EXTRA_SELF_HOSTS" ]; then
+    if [ -n "$SELF_HOSTS_VALUE" ]; then
+        SELF_HOSTS_VALUE="${SELF_HOSTS_VALUE},${EXTRA_SELF_HOSTS}"
+    else
+        SELF_HOSTS_VALUE="$EXTRA_SELF_HOSTS"
+    fi
+fi
+
+echo ""
+echo "  [出口 IP 隐匿说明] 默认由建站服务器直连目标 SSH（目标机 Last login 会看到本机 IP）。"
+echo "  可选择通过 Cloudflare WARP 容器或自定义 SOCKS5/HTTP 代理统一出站隐藏本机真实 IP："
+echo "    1) 不启用（默认直连）"
+echo "    2) 启用内置 Cloudflare WARP sidecar（零额外 VPS，自动强制禁止直连回退）"
+echo "    3) 使用自定义全局出口代理（如 socks5://user:pass@relay:1080 或 http://...）"
+printf "请选择出口方式 [默认 1]: "
+IFS= read -r EGRESS_MODE_INPUT
+ENABLE_WARP_EGRESS=false
+OUTBOUND_PROXY_VALUE=""
+REQUIRE_OUTBOUND_PROXY_VALUE=false
+case "$EGRESS_MODE_INPUT" in
+    2)
+        ENABLE_WARP_EGRESS=true
+        REQUIRE_OUTBOUND_PROXY_VALUE=true
+        ;;
+    3)
+        printf "  全局出口代理 URL (socks5:// 或 http://): "
+        IFS= read -r OUTBOUND_PROXY_VALUE
+        if [ -n "$OUTBOUND_PROXY_VALUE" ]; then
+            printf "  代理不可用时是否严格禁止回退直连以防泄露真实 IP？([回车]=严格禁止  n=允许回退): "
+            IFS= read -r STRICT_PROXY_INPUT
+            if [ "$STRICT_PROXY_INPUT" = "n" ] || [ "$STRICT_PROXY_INPUT" = "N" ]; then
+                REQUIRE_OUTBOUND_PROXY_VALUE=false
+            else
+                REQUIRE_OUTBOUND_PROXY_VALUE=true
+            fi
+        fi
+        ;;
+    *)
+        ;;
+esac
 
 HOST_PROJECT_DIR=$(pwd -P 2>/dev/null || pwd)
 
@@ -228,10 +288,18 @@ if [ -f .env ]; then
     chmod 600 "$ENV_BACKUP"
 fi
 
+COMPOSE_FILES="docker-compose.yml"
+if [ "$ENABLE_SELF_UPDATE" = "true" ]; then
+    COMPOSE_FILES="${COMPOSE_FILES}:docker-compose.update.yml"
+fi
+if [ "$ENABLE_WARP_EGRESS" = "true" ]; then
+    COMPOSE_FILES="${COMPOSE_FILES}:docker-compose.warp.yml"
+fi
+
 {
     if [ -f .env ]; then
         awk '
-            /^[[:space:]]*(PORT|BIND_ADDRESS|SHOW_FOOTER|WEBSSH_REQUIRE_ACCOUNT|WEBSSH_ADMIN_USER|WEBSSH_ADMIN_PASSWORD|WEBSSH_ENABLE_SELF_UPDATE|WEBSSH_HOST_PROJECT_DIR|COMPOSE_FILE|AUTH_INFO)[[:space:]]*=/ { next }
+            /^[[:space:]]*(PORT|BIND_ADDRESS|SHOW_FOOTER|WEBSSH_REQUIRE_ACCOUNT|WEBSSH_ADMIN_USER|WEBSSH_ADMIN_PASSWORD|WEBSSH_ENABLE_SELF_UPDATE|WEBSSH_HOST_PROJECT_DIR|COMPOSE_FILE|AUTH_INFO|WEBSSH_SELF_HOSTS|WEBSSH_OUTBOUND_PROXY|WEBSSH_REQUIRE_OUTBOUND_PROXY)[[:space:]]*=/ { next }
             { print }
         ' .env
     fi
@@ -243,11 +311,14 @@ fi
     printf "WEBSSH_ADMIN_PASSWORD='%s'\n" "$(escape_dotenv_value "$ADMIN_PASS")"
     printf 'WEBSSH_ENABLE_SELF_UPDATE=%s\n' "$ENABLE_SELF_UPDATE"
     printf "WEBSSH_HOST_PROJECT_DIR='%s'\n" "$(escape_dotenv_value "$HOST_PROJECT_DIR")"
-    if [ "$ENABLE_SELF_UPDATE" = "true" ]; then
-        printf 'COMPOSE_FILE=docker-compose.yml:docker-compose.update.yml\n'
-    else
-        printf 'COMPOSE_FILE=docker-compose.yml\n'
+    printf 'COMPOSE_FILE=%s\n' "$COMPOSE_FILES"
+    if [ -n "$SELF_HOSTS_VALUE" ]; then
+        printf "WEBSSH_SELF_HOSTS='%s'\n" "$(escape_dotenv_value "$SELF_HOSTS_VALUE")"
     fi
+    if [ -n "$OUTBOUND_PROXY_VALUE" ]; then
+        printf "WEBSSH_OUTBOUND_PROXY='%s'\n" "$(escape_dotenv_value "$OUTBOUND_PROXY_VALUE")"
+    fi
+    printf 'WEBSSH_REQUIRE_OUTBOUND_PROXY=%s\n' "$REQUIRE_OUTBOUND_PROXY_VALUE"
     if [ -n "$AUTH_INFO" ]; then
         printf "AUTH_INFO='%s'\n" "$(escape_dotenv_value "$AUTH_INFO")"
     fi

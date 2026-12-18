@@ -57,6 +57,7 @@ func TestFolderArchiveCleanupDialCancelsStalledSFTPSetup(test *testing.T) {
 	}
 	serverConfig := &ssh.ServerConfig{NoClientAuth: true}
 	serverConfig.AddHostKey(signer)
+	core.AllowLoopbackTargetsForTest(test)
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		test.Fatal(err)

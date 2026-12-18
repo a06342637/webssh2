@@ -14,6 +14,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"webssh/core"
 
 	"github.com/gin-gonic/gin"
 	"github.com/gorilla/websocket"
@@ -39,6 +40,7 @@ type fakeSSHServer struct {
 
 func startFakeSSHServer(t *testing.T) *fakeSSHServer {
 	t.Helper()
+	core.AllowLoopbackTargetsForTest(t)
 
 	_, priv, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {

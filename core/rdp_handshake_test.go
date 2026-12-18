@@ -148,6 +148,7 @@ func serveRDPHandshakeSSH(ctx context.Context, listener net.Listener, sshConfig 
 }
 
 func testRDPHandshakeViaSSH(test *testing.T, cancelBeforeResponse bool) {
+	AllowLoopbackTargetsForTest(test)
 	test.Setenv("WEBSSH_HOST_KEY_POLICY", "insecure")
 	publicKey, privateKey, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {

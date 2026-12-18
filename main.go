@@ -20,6 +20,7 @@ import (
 	"syscall"
 	"time"
 	"webssh/controller"
+	"webssh/core"
 
 	"github.com/gin-contrib/gzip"
 	"github.com/gin-gonic/gin"
@@ -208,6 +209,7 @@ func main() {
 	server.Use(gin.Recovery())
 	server.SetTrustedProxies(nil)
 	server.Use(securityHeaders())
+	server.Use(egressRequestContextMiddleware())
 	server.Use(controller.EnsureTrustScopeCookie())
 	server.Use(requestBodyLimit(4 << 20))
 	server.Use(basicAuthMiddleware())
@@ -387,6 +389,7 @@ func main() {
 	fmt.Printf("🌐 Open http://localhost:%d in your browser\n", *port)
 	runtimeCtx, cancelRuntime := context.WithCancel(context.Background())
 	defer cancelRuntime()
+	core.StartSelfIPAutoDetect(runtimeCtx)
 	httpServer := &http.Server{
 		Addr:              fmt.Sprintf(":%d", *port),
 		Handler:           server,
@@ -443,6 +446,20 @@ func compressionMiddleware() gin.HandlerFunc {
 		gzip.WithExcludedPaths([]string{"/file/download", "/file/archive/download", "/file/preview", "/file/preview/stream"}),
 		gzip.WithExcludedExtensions([]string{".woff2", ".png", ".jpg", ".jpeg", ".gif", ".webp"}),
 	)
+}
+
+func egressRequestContextMiddleware() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		var localAddr net.Addr
+		if val := c.Request.Context().Value(http.LocalAddrContextKey); val != nil {
+			if addr, ok := val.(net.Addr); ok {
+				localAddr = addr
+			}
+		}
+		ctx := core.WithEgressRequestContext(c.Request.Context(), c.Request.Host, localAddr)
+		c.Request = c.Request.WithContext(ctx)
+		c.Next()
+	}
 }
 
 func securityHeaders() gin.HandlerFunc {

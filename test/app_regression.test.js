@@ -3603,3 +3603,25 @@ test('privacy mask reflects real connection state and unlocks directly into quie
     assert.match(sub.textContent, /保持连接/);
     assert.equal(btn.textContent, '立即解锁');
 });
+
+test('frontend error diagnosis surfaces self-host block and fail-closed outbound proxy guidance', () => {
+    const sandbox = loadFunctions(['diagnoseClientConnectionError', 'isNonRetryableDiagnosisCode'], {});
+
+    const selfDiag = sandbox.diagnoseClientConnectionError('failed to connect: blocked self/host target: 127.0.0.1');
+    assert.match(selfDiag.title, /禁止连接 WebSSH 本机地址/);
+    assert.equal(sandbox.isNonRetryableDiagnosisCode('egress_self_blocked'), true);
+
+    const reqDiag = sandbox.diagnoseClientConnectionError('failed to connect: outbound proxy required');
+    assert.match(reqDiag.title, /强制出口代理未配置/);
+    assert.equal(sandbox.isNonRetryableDiagnosisCode('outbound_proxy_required'), true);
+
+    const unavailDiag = sandbox.diagnoseClientConnectionError('failed to connect: outbound proxy unavailable: connection refused');
+    assert.match(unavailDiag.title, /出口代理不可用/);
+
+    assert.match(composeSource, /WEBSSH_SELF_HOSTS=/);
+    assert.match(composeSource, /WEBSSH_OUTBOUND_PROXY=/);
+    assert.match(composeSource, /WEBSSH_REQUIRE_OUTBOUND_PROXY=/);
+    const warpCompose = fs.readFileSync(path.join(__dirname, '..', 'docker-compose.warp.yml'), 'utf8');
+    assert.match(warpCompose, /WEBSSH_OUTBOUND_PROXY=socks5:\/\/warp:1080/);
+    assert.match(warpCompose, /WEBSSH_REQUIRE_OUTBOUND_PROXY=true/);
+});

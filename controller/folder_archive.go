@@ -375,7 +375,7 @@ func dialFolderArchiveCleanupClient(ctx context.Context, configuration core.SSHC
 	}
 	connected := make(chan connectionResult)
 	go func() {
-		err := client.GenerateClient()
+		err := client.GenerateClientContext(ctx)
 		if err == nil {
 			transport := client.Client
 			stopCancellation := context.AfterFunc(ctx, func() { _ = transport.Close() })

@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"testing"
 	"time"
+	"webssh/core"
 )
 
 func TestRemoteIPBlocked(t *testing.T) {
@@ -66,6 +67,28 @@ func TestValidateRemoteURLSchemeAndPrivateLiteral(t *testing.T) {
 		}
 		if err := validateRemoteURL(context.Background(), target); err == nil {
 			t.Fatalf("validateRemoteURL(%q) unexpectedly allowed URL", raw)
+		}
+	}
+}
+
+func TestValidateRemoteURLBlocksSelfHostEvenWhenPrivateDownloadsAllowed(t *testing.T) {
+	t.Setenv("WEBSSH_ALLOW_PRIVATE_DOWNLOADS", "true")
+	t.Setenv("WEBSSH_SELF_HOSTS", "138.2.13.40, self.webssh.test")
+	ctx := core.WithEgressRequestContext(context.Background(), "panel.webssh.test:8008", nil)
+	for _, raw := range []string{
+		"http://127.0.0.1:8008/config",
+		"http://[::1]:8008/config",
+		"http://localhost:8008/config",
+		"http://138.2.13.40:8008/config",
+		"https://self.webssh.test/config",
+		"https://panel.webssh.test/config",
+	} {
+		target, err := url.Parse(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := validateRemoteURL(ctx, target); err == nil {
+			t.Fatalf("validateRemoteURL(%q) must never allow WebSSH self target even with WEBSSH_ALLOW_PRIVATE_DOWNLOADS=true", raw)
 		}
 	}
 }

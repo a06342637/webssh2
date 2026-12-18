@@ -16,7 +16,6 @@ import (
 
 	"github.com/gorilla/websocket"
 	"golang.org/x/crypto/ssh"
-	"golang.org/x/net/proxy"
 )
 
 func DecodedMsgToSSHClient(sshInfo string) (SSHClient, error) {
@@ -236,29 +235,13 @@ func (sclient *SSHClient) GenerateClientContext(ctx context.Context) error {
 		if sclient.ProxyPort == 0 {
 			sclient.ProxyPort = 1080
 		}
-		proxyAddr := net.JoinHostPort(sclient.ProxyHost, strconv.Itoa(sclient.ProxyPort))
-		var proxyAuth *proxy.Auth
-		if sclient.ProxyUser != "" {
-			proxyAuth = &proxy.Auth{User: sclient.ProxyUser, Password: sclient.ProxyPass}
-		}
 		sclient.emitStage("dns", "正在解析 DNS 并校验安全策略")
-		if _, err := ValidateEgressTarget(ctx, sclient.Hostname); err != nil {
-			return fmt.Errorf("blocked target host: %w", err)
-		}
 		sclient.emitStage("tcp", "正在经 SOCKS5 代理建立 TCP 通道")
-		dialer, err := proxy.SOCKS5("tcp", proxyAddr, proxyAuth, egressContextDialer{base: networkDialer})
-		if err != nil {
-			return fmt.Errorf("failed to create socks5 proxy: %v", err)
-		}
-		contextDialer, ok := dialer.(proxy.ContextDialer)
-		if !ok {
-			return fmt.Errorf("socks5 proxy does not support bounded dialing")
-		}
 		dialCtx, cancel := context.WithTimeout(ctx, sshConnectTimeout)
-		conn, err := contextDialer.DialContext(dialCtx, "tcp", addr)
+		conn, err := dialViaUserSocks5Context(dialCtx, networkDialer, sclient.ProxyHost, sclient.ProxyPort, sclient.ProxyUser, sclient.ProxyPass, sclient.Hostname, sclient.Port)
 		cancel()
 		if err != nil {
-			return fmt.Errorf("failed to connect via proxy: %v", err)
+			return fmt.Errorf("failed to connect via proxy: %w", err)
 		}
 		sclient.emitStage("ssh", "正在进行 SSH 密钥协商与身份认证")
 		client, err := sshClientFromConnContext(ctx, conn, addr, clientConfig, sshConnectTimeout)
@@ -274,9 +257,9 @@ func (sclient *SSHClient) GenerateClientContext(ctx context.Context) error {
 		return fmt.Errorf("failed to connect: %w", err)
 	}
 	sclient.emitStage("tcp", "正在建立 TCP/网络通道")
-	conn, err := DialEgressContext(ctx, networkDialer, "tcp", addr)
+	conn, err := DialOutboundContext(ctx, networkDialer, "tcp", addr)
 	if err != nil {
-		return fmt.Errorf("failed to connect: %v", err)
+		return fmt.Errorf("failed to connect: %w", err)
 	}
 	sclient.emitStage("ssh", "正在进行 SSH 密钥协商与身份认证")
 	client, err := sshClientFromConnContext(ctx, conn, addr, clientConfig, sshConnectTimeout)

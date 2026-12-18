@@ -43,6 +43,9 @@ func validateRemoteURL(ctx context.Context, target *url.URL) error {
 	if target == nil || target.Hostname() == "" || (target.Scheme != "http" && target.Scheme != "https") {
 		return fmt.Errorf("only http/https url is supported")
 	}
+	if _, err := core.ValidateSelfTarget(ctx, target.Hostname()); err != nil {
+		return err
+	}
 	if allowPrivateDownloads() {
 		return nil
 	}
@@ -51,16 +54,12 @@ func validateRemoteURL(ctx context.Context, target *url.URL) error {
 }
 
 func resolvePublicIPs(ctx context.Context, hostname string) ([]net.IP, error) {
-	addresses, err := net.DefaultResolver.LookupIPAddr(ctx, hostname)
+	ips, err := core.ValidateSelfTarget(ctx, hostname)
 	if err != nil {
-		return nil, fmt.Errorf("resolve remote host: %w", err)
+		return nil, err
 	}
-	if len(addresses) == 0 {
-		return nil, fmt.Errorf("remote host has no IP address")
-	}
-	result := make([]net.IP, 0, len(addresses))
-	for _, address := range addresses {
-		ip := address.IP
+	result := make([]net.IP, 0, len(ips))
+	for _, ip := range ips {
 		if remoteIPBlocked(ip) {
 			return nil, fmt.Errorf("remote host resolves to blocked address %s", ip)
 		}
@@ -82,7 +81,19 @@ func newRemoteDownloadClient() *http.Client {
 				return nil, err
 			}
 			if allowPrivateDownloads() {
-				return dialer.DialContext(ctx, network, address)
+				ips, selfErr := core.ValidateSelfTarget(ctx, host)
+				if selfErr != nil {
+					return nil, selfErr
+				}
+				var lastErr error
+				for _, ip := range ips {
+					conn, dialErr := dialer.DialContext(ctx, network, net.JoinHostPort(ip.String(), port))
+					if dialErr == nil {
+						return conn, nil
+					}
+					lastErr = dialErr
+				}
+				return nil, lastErr
 			}
 			addresses, err := resolvePublicIPs(ctx, host)
 			if err != nil {
