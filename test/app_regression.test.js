@@ -3624,4 +3624,12 @@ test('frontend error diagnosis surfaces self-host block and fail-closed outbound
     const warpCompose = fs.readFileSync(path.join(__dirname, '..', 'docker-compose.warp.yml'), 'utf8');
     assert.match(warpCompose, /WEBSSH_OUTBOUND_PROXY=socks5:\/\/warp:1080/);
     assert.match(warpCompose, /WEBSSH_REQUIRE_OUTBOUND_PROXY=true/);
+
+    const egressScript = fs.readFileSync(path.join(__dirname, '..', 'egress.sh'), 'utf8');
+    assert.match(egressScript, /cf\|warp\|cloudflare\)/);
+    assert.match(egressScript, /local\|direct\|host\)/);
+    assert.match(egressScript, /\/usr\/local\/bin\/webssh-egress/);
+    assert.match(setupSource, /EGRESS_MODE_VALUE="cf"/);
+    assert.match(setupSource, /install_egress_cli/);
+    assert.match(updateScriptSource, /docker-compose\.warp\.yml/);
 });

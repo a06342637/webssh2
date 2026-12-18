@@ -17,7 +17,10 @@
 - 脚本及分类导入、导出和账号云同步；管理员可备份/恢复全站用户书签
 - 管理员用户列表，支持用户增、删、改、查及重置密码
 - xterm.js、插件、中文字体和等宽字体全部随程序/Docker 镜像部署，不依赖远程 CDN
-- Docker Compose 交互式部署，以及带健康校验/回滚的页面和命令行更新
+- Docker Compose 交互式部署，默认全自动配置 Cloudflare WARP 隐匿出口并自动获取 CF 出口 IP，支持 `webssh-egress cf` / `webssh-egress local` 一键随时切换
+- 默认全面禁止连接内网 IP，且任何情况下永久禁止连接 WebSSH 建站服务器自身（覆盖回环、容器宿主机网关、本机公网 IP 与站点域名）
+- 双向 WebSocket Ping 与 SSH 协议层保活，长时静置不断连；静默重连自动过滤重复 MOTD/Last login 欢迎语
+- 带健康校验/回滚的页面和命令行更新，自动保留 CF WARP 出口配置
 - 移动端和 iPad 响应式界面
 
 机器详情面板按硬件、系统、存储、网络分组展示，提供 CPU / 内存 / 磁盘用量条、资源趋势、连接数和进程总数。网络支持条形图 / 趋势图、网卡及 B/s / bits/s 切换；图表可查看当前会话最近 3 / 10 / 30 分钟采样，较长网络区间按均值绘制。网络每秒更新，资源每 5 秒采样，进程和文件系统表格（含放大详情）刷新时保留横纵滚动位置。
@@ -52,6 +55,12 @@ sh setup.sh
 ```bash
 docker compose logs webssh | grep -A8 "WebSSH 管理员账号"
 ```
+
+向导还会全自动完成以下安全与出口配置（无需手动干预）：
+
+- 自动检测宿主机真实公网 IP 与网卡全局 IP 并写入 `WEBSSH_SELF_HOSTS`，永久防止以任何方式连接建站机自身。
+- 宿主机具备 `/dev/net/tun` 时自动启用 **Cloudflare WARP 隐匿出口**（`docker-compose.warp.yml`，并开启严格禁止直连回退），启动完成后自动获取并打印当前生效的 CF 出口 IPv4 / IPv6 与节点信息。
+- 自动安装全局快捷命令 `/usr/local/bin/webssh-egress`，后续在任意目录均可一键切换出口。
 
 向导还会检测宿主机的全局 IPv6 地址和默认 IPv6 路由：
 
@@ -93,6 +102,43 @@ BIND_ADDRESS=127.0.0.1 docker compose up -d --build
 ```bash
 docker compose down
 ```
+
+## 出口 IP 隐匿（CF WARP 全自动）与一键切换
+
+通过 `sh setup.sh` 安装时，程序默认会**全自动拉起内置 Cloudflare WARP sidecar 容器**（仅监听 Docker 内部网络 `warp:1080`，不向公网暴露任何端口），全站 SSH / SFTP / RDP / 系统监控流量统一经 Cloudflare 出口出站，目标服务器 `Last login` / `auth.log` 只会看到 Cloudflare IP，不会暴露建站服务器真实 IP；并默认启用 `WEBSSH_REQUIRE_OUTBOUND_PROXY=true`（WARP 异常时直接拒绝连接，绝不回退直连泄露真实 IP）。
+
+### 常用切换命令
+
+安装后在服务器任意目录直接执行 `webssh-egress`（也可在仓库目录下执行 `sh egress.sh`）：
+
+```bash
+# 切换到 Cloudflare WARP 出口（自动启动 WARP、开启防直连泄露，并自动获取显示 CF 出口 IP）
+webssh-egress cf
+
+# 切换到本地服务器直连出口（自动停止 WARP 容器，并显示本机出口 IP）
+webssh-egress local
+
+# 查看当前出口模式、容器健康状态与实时出口 IP
+webssh-egress status
+
+# 切换到自定义 SOCKS5 / HTTP 出口代理（如独享高带宽中转机，同样禁止直连回退）
+webssh-egress proxy socks5://relay-host:1080
+```
+
+若尚未安装全局命令，进入 WebSSH 仓库目录执行等效命令即可（首次以 root 运行会自动安装 `/usr/local/bin/webssh-egress`）：
+
+```bash
+cd /root/webssh2
+sh egress.sh cf
+sh egress.sh local
+sh egress.sh status
+```
+
+### 默认禁内网与永久禁止“自己连自己”
+
+- `WEBSSH_BLOCK_PRIVATE_TARGETS` 默认为 **`true`**，拦截全部 RFC1918 私有网段、CGNAT（`100.64.0.0/10`）、链路本地 / 云元数据（`169.254.169.254`）、IPv6 私有/链路本地与保留网段。
+- **建站服务器自身硬禁不可绕过**：回环地址（`127.0.0.1`、`::1`、`::ffff:127.0.0.1`、`0.0.0.0`）、`localhost`、`host.docker.internal`、进程网卡 IP、Docker 宿主机默认网关、启动期自动探测的宿主机公网 IP、`WEBSSH_SELF_HOSTS` 以及当前访问的 WebSSH 站点域名，在**任何情况下均禁止连接**（即便配置了 `WEBSSH_ALLOWED_TARGETS` 或关闭私网拦截也无法放行）。
+- 该防线全覆盖 SSH 终端、SFTP、服务器详情监控、RDP（含 SOCKS5 与 SSH 跳板）、前端自定义 SOCKS5 代理（含 DNS Pinning 防 Rebinding）及 SFTP 远程 URL 下载。
 
 ## IPv6 SSH 登录
 
@@ -806,7 +852,15 @@ go run . -a admin:password
 | `WEBSSH_EDITOR_MAX_BYTES` | 2097152 | SFTP 在线编辑器可打开和保存的 UTF-8 文本大小上限（1024 字节至 64 MiB） |
 | `WEBSSH_PREVIEW_MAX_BYTES` | 134217728 | SFTP 图片、图标和视频在线预览大小上限（1 MiB 至 1 GiB） |
 | `WEBSSH_FOLDER_ARCHIVE_MAX_ENTRIES` | 500000 | 单次文件夹下载允许扫描并压缩的最大目录项目数 |
-| `WEBSSH_ALLOW_PRIVATE_DOWNLOADS` | false | 是否允许远程下载访问私网/本机 |
+| `WEBSSH_BLOCK_PRIVATE_TARGETS` | true | 是否默认禁止连接内网/私网与云元数据地址（本机与回环始终硬禁，不受此开关影响） |
+| `WEBSSH_ALLOWED_TARGETS` | 空 | 可选出口白名单（IP / CIDR / 域名，逗号分隔）；无法放行建站机自身与回环地址 |
+| `WEBSSH_SELF_HOSTS` | 自动探测 | 额外声明的建站服务器自身公网 IP / CIDR / 域名（逗号分隔），永久硬禁连接 |
+| `WEBSSH_AUTO_DETECT_SELF_IP` | true | 启动时直连自动探测宿主机公网 IPv4/IPv6 加入本机硬禁列表 |
+| `WEBSSH_OUTBOUND_PROXY` | 空（WARP 模式自动为 `socks5://warp:1080`） | 服务端全局出口代理地址，支持 `socks5://`、`socks5h://`、`http://`、`https://` |
+| `WEBSSH_REQUIRE_OUTBOUND_PROXY` | false（WARP 模式自动为 `true`） | 严格 Fail-Closed：代理未配置或故障时直接拒绝连接，绝不回退直连泄露真实 IP |
+| `WEBSSH_EGRESS_MODE` | cf（由向导写入） | 当前出口模式标记（`cf` / `local` / `proxy`），供 `egress.sh` 与 `update.sh` 保持状态 |
+| `WEBSSH_IDLE_TIMEOUT_MINUTES` | 0 | SSH 终端无按键空闲自动断开分钟数；`0` 表示不断开并持续双向保活 |
+| `WEBSSH_ALLOW_PRIVATE_DOWNLOADS` | false | 是否允许 SFTP 远程下载访问非本机私网地址（建站机自身与回环始终硬禁） |
 | `WEBSSH_ALLOWED_ORIGINS` | 空 | WebSocket 与登录 Cookie 写接口额外允许来源 |
 | `WEBSSH_TRUSTED_PROXIES` | 空 | 可读取转发客户端 IP 的可信反向代理 CIDR/IP 列表 |
 | `WEBSSH_TERMINAL_WS_URL` | 空（同源 `/term`） | 可选的终端专用 `ws://` / `wss://` WebSSH 入口，用于绕过高延迟页面代理；不是浏览器直连 SSH 目标 |

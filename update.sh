@@ -115,11 +115,26 @@ fi
 git check-ref-format --branch "$BRANCH" >/dev/null 2>&1 || fail "无效的分支名：$BRANCH"
 REMOTE_REF="refs/remotes/origin/$BRANCH"
 
-# 启用页面更新的部署需要叠加挂载源码和 Docker socket 的 Compose 文件。
-# 命令行更新沿用相同配置，避免更新后意外丢失页面更新能力。
+# 启用页面更新或 CF WARP 出口的部署需要保留相应的 Compose 叠加文件，
+# 避免更新后意外丢失页面更新或 WARP 出口隐匿能力。
+COMPOSE_FILES="docker-compose.yml"
 if [ -f docker-compose.update.yml ] && [ -f .env ] && grep -Eqi '^WEBSSH_ENABLE_SELF_UPDATE=(true|1|yes)[[:space:]]*$' .env; then
-    COMPOSE_FILE=docker-compose.yml:docker-compose.update.yml
-    export COMPOSE_FILE
+    COMPOSE_FILES="${COMPOSE_FILES}:docker-compose.update.yml"
+fi
+if [ -f docker-compose.warp.yml ] && [ -f .env ] && {
+    grep -Eqi '^WEBSSH_EGRESS_MODE=['"'"'"]?cf['"'"'"]?[[:space:]]*$' .env ||
+    grep -Eq '^COMPOSE_FILE=.*docker-compose\.warp\.yml' .env
+}; then
+    COMPOSE_FILES="${COMPOSE_FILES}:docker-compose.warp.yml"
+fi
+COMPOSE_FILE="$COMPOSE_FILES"
+export COMPOSE_FILE
+if [ "$(id -u)" -eq 0 ] && [ -d /run/systemd/system ] && [ -d /usr/local/bin ] && [ -f "$PROJECT_DIR/egress.sh" ]; then
+    cat > /usr/local/bin/webssh-egress <<EOF
+#!/bin/sh
+exec sh "${PROJECT_DIR}/egress.sh" --project-dir "${PROJECT_DIR}" "\$@"
+EOF
+    chmod 755 /usr/local/bin/webssh-egress 2>/dev/null || true
 fi
 docker compose config >/dev/null 2>&1 || fail "Docker Compose 配置无效"
 

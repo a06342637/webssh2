@@ -198,13 +198,35 @@ while :; do
     fi
 done
 
-# 检测宿主机全局单播 IPv4/IPv6（供 WEBSSH_SELF_HOSTS 防本机自连使用）。
+# 自动探测宿主机全部公网与全局网卡 IP（写入 WEBSSH_SELF_HOSTS 防止任何方式连接建站机自身）。
 detect_host_global_ips() {
-    if command -v ip >/dev/null 2>&1; then
-        ip -o addr show scope global 2>/dev/null | awk '{print $4}' | cut -d/ -f1 | sort -u | tr '\n' ',' | sed 's/,$//'
-        return 0
+    ips=""
+    if command -v curl >/dev/null 2>&1; then
+        pub4=$(curl -4 -fsS --max-time 4 https://api.ipify.org 2>/dev/null | tr -d '[:space:]' || true)
+        pub6=$(curl -6 -fsS --max-time 4 https://api64.ipify.org 2>/dev/null | tr -d '[:space:]' || true)
+        [ -n "$pub4" ] && ips="${ips}${ips:+,}${pub4}"
+        [ -n "$pub6" ] && [ "$pub6" != "$pub4" ] && ips="${ips}${ips:+,}${pub6}"
     fi
-    return 0
+    if command -v ip >/dev/null 2>&1; then
+        for a in $(ip -o addr show scope global 2>/dev/null | awk '{print $4}' | cut -d/ -f1); do
+            case ",${ips}," in
+                *",${a},"*) ;;
+                *) ips="${ips}${ips:+,}${a}" ;;
+            esac
+        done
+    fi
+    printf '%s' "$ips"
+}
+
+install_egress_cli() {
+    [ "$(id -u)" -eq 0 ] || return 0
+    [ -d /usr/local/bin ] || return 0
+    [ -f "${HOST_PROJECT_DIR}/egress.sh" ] || return 0
+    cat > /usr/local/bin/webssh-egress <<EOF
+#!/bin/sh
+exec sh "${HOST_PROJECT_DIR}/egress.sh" --project-dir "${HOST_PROJECT_DIR}" "\$@"
+EOF
+    chmod 755 /usr/local/bin/webssh-egress 2>/dev/null || true
 }
 
 # ── 5. 页面内更新 ─────────────────────────────────────────────────────────────
@@ -219,58 +241,23 @@ else
     ENABLE_SELF_UPDATE=false
 fi
 
-# ── 6. 出口 IP 隐匿与本机自连防护 ──────────────────────────────────────────────
-echo ""
-echo "  [本机与内网防护说明] WebSSH 默认禁止连接内网 IP，且永久禁止任何形式的“自己连自己”。"
-DETECTED_SELF_HOSTS=$(detect_host_global_ips || true)
-if [ -n "$DETECTED_SELF_HOSTS" ]; then
-    echo "  已自动检测到本机网卡全局 IP: ${DETECTED_SELF_HOSTS}"
-fi
-printf "补充需要硬禁的建站机域名或公网 IP（逗号分隔，直接回车使用自动检测）: "
-IFS= read -r EXTRA_SELF_HOSTS
-SELF_HOSTS_VALUE="$DETECTED_SELF_HOSTS"
-if [ -n "$EXTRA_SELF_HOSTS" ]; then
-    if [ -n "$SELF_HOSTS_VALUE" ]; then
-        SELF_HOSTS_VALUE="${SELF_HOSTS_VALUE},${EXTRA_SELF_HOSTS}"
-    else
-        SELF_HOSTS_VALUE="$EXTRA_SELF_HOSTS"
-    fi
-fi
-
-echo ""
-echo "  [出口 IP 隐匿说明] 默认由建站服务器直连目标 SSH（目标机 Last login 会看到本机 IP）。"
-echo "  可选择通过 Cloudflare WARP 容器或自定义 SOCKS5/HTTP 代理统一出站隐藏本机真实 IP："
-echo "    1) 不启用（默认直连）"
-echo "    2) 启用内置 Cloudflare WARP sidecar（零额外 VPS，自动强制禁止直连回退）"
-echo "    3) 使用自定义全局出口代理（如 socks5://user:pass@relay:1080 或 http://...）"
-printf "请选择出口方式 [默认 1]: "
-IFS= read -r EGRESS_MODE_INPUT
+# ── 6. 全自动配置 CF WARP 出口与本机自连防护（免手动干预） ────────────────────
+HOST_PROJECT_DIR=$(pwd -P 2>/dev/null || pwd)
+SELF_HOSTS_VALUE=$(detect_host_global_ips || true)
 ENABLE_WARP_EGRESS=false
+EGRESS_MODE_VALUE="local"
 OUTBOUND_PROXY_VALUE=""
 REQUIRE_OUTBOUND_PROXY_VALUE=false
-case "$EGRESS_MODE_INPUT" in
-    2)
-        ENABLE_WARP_EGRESS=true
-        REQUIRE_OUTBOUND_PROXY_VALUE=true
-        ;;
-    3)
-        printf "  全局出口代理 URL (socks5:// 或 http://): "
-        IFS= read -r OUTBOUND_PROXY_VALUE
-        if [ -n "$OUTBOUND_PROXY_VALUE" ]; then
-            printf "  代理不可用时是否严格禁止回退直连以防泄露真实 IP？([回车]=严格禁止  n=允许回退): "
-            IFS= read -r STRICT_PROXY_INPUT
-            if [ "$STRICT_PROXY_INPUT" = "n" ] || [ "$STRICT_PROXY_INPUT" = "N" ]; then
-                REQUIRE_OUTBOUND_PROXY_VALUE=false
-            else
-                REQUIRE_OUTBOUND_PROXY_VALUE=true
-            fi
-        fi
-        ;;
-    *)
-        ;;
-esac
 
-HOST_PROJECT_DIR=$(pwd -P 2>/dev/null || pwd)
+if [ -f docker-compose.warp.yml ] && [ -c /dev/net/tun ]; then
+    ENABLE_WARP_EGRESS=true
+    EGRESS_MODE_VALUE="cf"
+    OUTBOUND_PROXY_VALUE="socks5://warp:1080"
+    REQUIRE_OUTBOUND_PROXY_VALUE=true
+else
+    echo ""
+    echo "⚠️  未检测到 /dev/net/tun 设备，已自动降级为本地直连出口（后续具备 TUN 后可运行 webssh-egress cf 切换）。"
+fi
 
 # ── 写入 .env ─────────────────────────────────────────────────────────────────
 ENV_TMP=$(mktemp ./.env.webssh.XXXXXX)
@@ -299,7 +286,7 @@ fi
 {
     if [ -f .env ]; then
         awk '
-            /^[[:space:]]*(PORT|BIND_ADDRESS|SHOW_FOOTER|WEBSSH_REQUIRE_ACCOUNT|WEBSSH_ADMIN_USER|WEBSSH_ADMIN_PASSWORD|WEBSSH_ENABLE_SELF_UPDATE|WEBSSH_HOST_PROJECT_DIR|COMPOSE_FILE|AUTH_INFO|WEBSSH_SELF_HOSTS|WEBSSH_OUTBOUND_PROXY|WEBSSH_REQUIRE_OUTBOUND_PROXY)[[:space:]]*=/ { next }
+            /^[[:space:]]*(PORT|BIND_ADDRESS|SHOW_FOOTER|WEBSSH_REQUIRE_ACCOUNT|WEBSSH_ADMIN_USER|WEBSSH_ADMIN_PASSWORD|WEBSSH_ENABLE_SELF_UPDATE|WEBSSH_HOST_PROJECT_DIR|COMPOSE_FILE|AUTH_INFO|WEBSSH_SELF_HOSTS|WEBSSH_EGRESS_MODE|WEBSSH_OUTBOUND_PROXY|WEBSSH_REQUIRE_OUTBOUND_PROXY)[[:space:]]*=/ { next }
             { print }
         ' .env
     fi
@@ -312,12 +299,11 @@ fi
     printf 'WEBSSH_ENABLE_SELF_UPDATE=%s\n' "$ENABLE_SELF_UPDATE"
     printf "WEBSSH_HOST_PROJECT_DIR='%s'\n" "$(escape_dotenv_value "$HOST_PROJECT_DIR")"
     printf 'COMPOSE_FILE=%s\n' "$COMPOSE_FILES"
+    printf 'WEBSSH_EGRESS_MODE=%s\n' "$EGRESS_MODE_VALUE"
     if [ -n "$SELF_HOSTS_VALUE" ]; then
         printf "WEBSSH_SELF_HOSTS='%s'\n" "$(escape_dotenv_value "$SELF_HOSTS_VALUE")"
     fi
-    if [ -n "$OUTBOUND_PROXY_VALUE" ]; then
-        printf "WEBSSH_OUTBOUND_PROXY='%s'\n" "$(escape_dotenv_value "$OUTBOUND_PROXY_VALUE")"
-    fi
+    printf "WEBSSH_OUTBOUND_PROXY='%s'\n" "$(escape_dotenv_value "$OUTBOUND_PROXY_VALUE")"
     printf 'WEBSSH_REQUIRE_OUTBOUND_PROXY=%s\n' "$REQUIRE_OUTBOUND_PROXY_VALUE"
     if [ -n "$AUTH_INFO" ]; then
         printf "AUTH_INFO='%s'\n" "$(escape_dotenv_value "$AUTH_INFO")"
@@ -362,8 +348,14 @@ if [ "$HOST_IPV6_AVAILABLE" = "true" ]; then
 fi
 
 # ── 启动 ──────────────────────────────────────────────────────────────────────
-echo "🚀 正在启动 WebSSH..."
-docker compose up -d --build
+install_egress_cli
+echo "🚀 正在启动 WebSSH（含自动配置的 CF WARP 隐匿出口）..."
+COMPOSE_FILE="$COMPOSE_FILES" docker compose up -d --build
+
+if [ "$ENABLE_WARP_EGRESS" = "true" ] && [ -f "${HOST_PROJECT_DIR}/egress.sh" ]; then
+    echo ""
+    sh "${HOST_PROJECT_DIR}/egress.sh" --project-dir "${HOST_PROJECT_DIR}" status || true
+fi
 
 if [ "$HOST_IPV6_AVAILABLE" = "true" ] && [ -x /usr/local/sbin/webssh-ipv6-egress ]; then
     if command -v systemctl >/dev/null 2>&1 && [ -f /etc/systemd/system/webssh-ipv6-egress.service ]; then
