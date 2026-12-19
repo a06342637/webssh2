@@ -247,6 +247,7 @@ func main() {
 		api.GET("/admin/bookmarks/backup", controller.AdminExportScriptBookmarks)
 		api.GET("/admin/version", controller.AdminVersion)
 		api.GET("/admin/update/status", controller.AdminUpdateStatus)
+		api.GET("/egress/status", controller.WarpEgressStatusHandler)
 		// 分享链接的接收方通常没有本站账号，所以读取刻意不要求登录。
 		// 拿到的只是密文，解密密钥在链接的 # 之后，从不到达服务端。
 		api.GET("/share/:token", controller.GetShare)
@@ -268,6 +269,7 @@ func main() {
 		accountWrites.DELETE("/admin/accounts/:username", controller.AdminDeleteAccount)
 		accountWrites.POST("/admin/bookmarks/restore", controller.AdminRestoreScriptBookmarks)
 		accountWrites.POST("/admin/update", controller.AdminUpdate)
+		accountWrites.POST("/admin/egress/rotate", controller.AdminWarpRotateHandler)
 	}
 
 	server.GET("/term", func(c *gin.Context) {

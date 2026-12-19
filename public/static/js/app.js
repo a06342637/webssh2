@@ -4435,6 +4435,7 @@ function updateAccountUI() {
         hideCloudStatus();
     }
     updateScriptManagerSummary();
+    if (typeof syncWarpEgressAdminUI === 'function') syncWarpEgressAdminUI();
 }
 
 function clearPasswordChangeForm() {
@@ -4652,6 +4653,7 @@ function refreshActiveScriptWorkspaceUI() {
     renderScriptBookmarks();
     renderCategoryManager();
     updateScriptManagerSummary();
+    if (typeof syncWarpEgressAdminUI === 'function') syncWarpEgressAdminUI();
 }
 
 function applyCurrentAccount(account) {
@@ -12478,3 +12480,334 @@ function unlockPrivacyMask() {
         }
     }, true);
 })();
+
+
+// ==================== Cloudflare WARP 出口 IP 实时状态与更换 ====================
+var warpEgressState = {
+    open: false,
+    loading: false,
+    rotating: false,
+    data: null,
+    lastCheckedAt: 0
+};
+
+function isWarpAdminLoggedIn() {
+    return !!(typeof currentAccount !== 'undefined' && currentAccount && currentAccount.isAdmin);
+}
+
+function syncWarpEgressAdminUI() {
+    var rotateBtn = document.getElementById('warpRotateBtn');
+    var roleHint = document.getElementById('warpRoleHint');
+    var isAdmin = isWarpAdminLoggedIn();
+    var data = warpEgressState.data;
+
+    if (rotateBtn) {
+        rotateBtn.hidden = !isAdmin;
+        if (isAdmin) {
+            var disableRotate = warpEgressState.rotating || warpEgressState.loading || (data && data.mode !== 'warp');
+            rotateBtn.disabled = !!disableRotate;
+            if (data && data.rotateHint && !data.canRotate) {
+                rotateBtn.title = data.rotateHint;
+            } else {
+                rotateBtn.title = '触发 Cloudflare WARP 重新连接并获取新出口 IP';
+            }
+        }
+    }
+    if (roleHint) {
+        if (isAdmin) {
+            if (data && data.rotateHint && !data.canRotate) {
+                roleHint.textContent = data.rotateHint;
+            } else {
+                roleHint.textContent = '当前已登录管理员账号，可检测或一键更换 WARP 出口 IP。';
+            }
+        } else {
+            roleHint.textContent = '仅脚本书签管理员账号（admin）可更换出口 IP，普通用户可随时检测。';
+        }
+    }
+}
+
+function setWarpFeedback(msg, type) {
+    var el = document.getElementById('warpFeedback');
+    if (!el) return;
+    if (!msg) {
+        el.hidden = true;
+        el.textContent = '';
+        el.removeAttribute('data-type');
+        return;
+    }
+    el.hidden = false;
+    el.textContent = msg;
+    el.setAttribute('data-type', type || 'info');
+}
+
+function formatWarpCheckedTime(iso) {
+    if (!iso) return '--';
+    try {
+        var d = new Date(iso);
+        if (isNaN(d.getTime())) return '--';
+        var pad = function (n) { return n < 10 ? '0' + n : '' + n; };
+        return pad(d.getHours()) + ':' + pad(d.getMinutes()) + ':' + pad(d.getSeconds());
+    } catch (e) {
+        return '--';
+    }
+}
+
+function renderWarpEgressStatus(data) {
+    warpEgressState.data = data || null;
+    var dot = document.getElementById('warpStatusDot');
+    var btnLabel = document.getElementById('warpBtnLabel');
+    var badge = document.getElementById('warpModeBadge');
+    var subtitle = document.getElementById('warpMenuSubtitle');
+    var ipv4El = document.getElementById('warpIpv4Val');
+    var ipv6El = document.getElementById('warpIpv6Val');
+    var copyV4 = document.getElementById('warpCopyV4Btn');
+    var copyV6 = document.getElementById('warpCopyV6Btn');
+    var coloEl = document.getElementById('warpColoVal');
+    var latencyEl = document.getElementById('warpLatencyVal');
+    var tunnelEl = document.getElementById('warpTunnelVal');
+    var checkedEl = document.getElementById('warpCheckedAtVal');
+
+    if (!data) {
+        syncWarpEgressAdminUI();
+        return;
+    }
+
+    var state = 'off';
+    var badgeText = '直连出口';
+    if (data.error) {
+        state = 'error';
+        badgeText = '检测异常';
+    } else if (data.warpState === 'on' || data.warpState === 'plus') {
+        state = 'on';
+        badgeText = data.warpState === 'plus' ? 'WARP+ 已连接' : 'WARP 已连接';
+    } else if (data.mode === 'warp') {
+        state = 'off';
+        badgeText = 'WARP 未生效';
+    } else if (data.mode === 'proxy') {
+        state = 'on';
+        badgeText = '自定义代理';
+    }
+
+    if (dot) dot.setAttribute('data-state', state);
+    if (badge) {
+        badge.setAttribute('data-state', state);
+        badge.textContent = badgeText;
+    }
+    if (btnLabel) {
+        if (data.ipv4) {
+            btnLabel.textContent = data.ipv4;
+        } else if (data.ipv6) {
+            btnLabel.textContent = 'WARP v6';
+        } else if (data.error) {
+            btnLabel.textContent = 'WARP 异常';
+        } else {
+            btnLabel.textContent = 'WARP';
+        }
+    }
+    if (subtitle) {
+        if (data.mode === 'warp') {
+            subtitle.textContent = data.proxyRequired ? 'Cloudflare WARP · 禁止直连回退' : 'Cloudflare WARP 出口';
+        } else if (data.mode === 'proxy') {
+            subtitle.textContent = '自定义出口代理' + (data.proxyHost ? ' (' + data.proxyHost + ')' : '');
+        } else {
+            subtitle.textContent = '当前为本地服务器直连出口';
+        }
+    }
+
+    if (ipv4El) ipv4El.textContent = data.ipv4 || '未检测到';
+    if (ipv6El) ipv6El.textContent = data.ipv6 || '未检测到';
+    if (copyV4) copyV4.hidden = !data.ipv4;
+    if (copyV6) copyV6.hidden = !data.ipv6;
+
+    if (coloEl) {
+        var locParts = [];
+        if (data.colo) locParts.push(data.colo);
+        if (data.loc) locParts.push(data.loc);
+        coloEl.textContent = locParts.length ? locParts.join(' / ') : '--';
+    }
+    if (latencyEl) {
+        latencyEl.textContent = typeof data.latencyMs === 'number' ? data.latencyMs + ' ms' : '--';
+    }
+    if (tunnelEl) {
+        if (data.warpState === 'on' || data.warpState === 'plus') {
+            tunnelEl.textContent = data.warpState === 'plus' ? 'WARP+ (ON)' : '已加密 (ON)';
+        } else if (data.warpState === 'off') {
+            tunnelEl.textContent = '未开启 (OFF)';
+        } else if (data.warpState === 'error') {
+            tunnelEl.textContent = '连接失败';
+        } else {
+            tunnelEl.textContent = data.warpState || '--';
+        }
+    }
+    if (checkedEl) {
+        checkedEl.textContent = formatWarpCheckedTime(data.checkedAt);
+    }
+
+    if (data.error) {
+        setWarpFeedback(data.error, 'error');
+    } else {
+        setWarpFeedback('', '');
+    }
+    syncWarpEgressAdminUI();
+}
+
+function setWarpBusyState(kind, busy) {
+    var checkBtn = document.getElementById('warpCheckBtn');
+    var rotateBtn = document.getElementById('warpRotateBtn');
+    var dot = document.getElementById('warpStatusDot');
+    var badge = document.getElementById('warpModeBadge');
+
+    if (kind === 'check') {
+        warpEgressState.loading = busy;
+    } else if (kind === 'rotate') {
+        warpEgressState.rotating = busy;
+    }
+
+    var anyBusy = warpEgressState.loading || warpEgressState.rotating;
+    if (checkBtn) {
+        checkBtn.disabled = anyBusy;
+        checkBtn.classList.toggle('loading', warpEgressState.loading);
+        var checkSpan = checkBtn.querySelector('span');
+        if (checkSpan) checkSpan.textContent = warpEgressState.loading ? '检测中...' : '检测出口 IP';
+    }
+    if (rotateBtn) {
+        rotateBtn.classList.toggle('loading', warpEgressState.rotating);
+        var rotSpan = rotateBtn.querySelector('span');
+        if (rotSpan) rotSpan.textContent = warpEgressState.rotating ? '更换中...' : '更换出口 IP';
+    }
+    if (anyBusy) {
+        if (dot) dot.setAttribute('data-state', 'loading');
+        if (badge) {
+            badge.setAttribute('data-state', 'loading');
+            badge.textContent = warpEgressState.rotating ? '正在更换...' : '正在检测...';
+        }
+    }
+    syncWarpEgressAdminUI();
+}
+
+async function checkWarpEgressStatus(force) {
+    if (warpEgressState.loading || warpEgressState.rotating) return;
+    var now = Date.now();
+    if (!force && warpEgressState.data && now - warpEgressState.lastCheckedAt < 15000) {
+        syncWarpEgressAdminUI();
+        return;
+    }
+    setWarpBusyState('check', true);
+    try {
+        var resp = await fetch('/api/egress/status', {
+            method: 'GET',
+            credentials: 'same-origin',
+            cache: 'no-store'
+        });
+        var payload = await resp.json().catch(function () { return null; });
+        if (!resp.ok || !payload || !payload.data) {
+            throw new Error((payload && payload.msg) || ('检测失败 (HTTP ' + resp.status + ')'));
+        }
+        warpEgressState.lastCheckedAt = Date.now();
+        renderWarpEgressStatus(payload.data);
+    } catch (err) {
+        var dot = document.getElementById('warpStatusDot');
+        var badge = document.getElementById('warpModeBadge');
+        if (dot) dot.setAttribute('data-state', 'error');
+        if (badge) {
+            badge.setAttribute('data-state', 'error');
+            badge.textContent = '检测失败';
+        }
+        setWarpFeedback(err && err.message ? err.message : '无法获取出口 IP 状态', 'error');
+    } finally {
+        setWarpBusyState('check', false);
+    }
+}
+
+async function rotateWarpEgressIp() {
+    if (!isWarpAdminLoggedIn()) {
+        setWarpFeedback('请先在脚本书签中登录管理员账号（admin）后再更换出口 IP', 'error');
+        return;
+    }
+    if (warpEgressState.rotating || warpEgressState.loading) return;
+    setWarpBusyState('rotate', true);
+    setWarpFeedback('正在触发 Cloudflare WARP 重新连接并等待新出口 IP，请稍候...', 'info');
+    try {
+        var resp = await fetch('/api/admin/egress/rotate', {
+            method: 'POST',
+            credentials: 'same-origin',
+            headers: { 'Content-Type': 'application/json' }
+        });
+        var payload = await resp.json().catch(function () { return null; });
+        if (!resp.ok || !payload) {
+            throw new Error((payload && payload.msg) || ('更换失败 (HTTP ' + resp.status + ')'));
+        }
+        if (payload.data) {
+            warpEgressState.lastCheckedAt = Date.now();
+            renderWarpEgressStatus(payload.data);
+        }
+        setWarpFeedback(payload.msg || '已完成 WARP 出口重连', payload.ok ? 'success' : 'error');
+        if (typeof showToast === 'function') {
+            showToast(payload.msg || '已完成 WARP 出口重连', payload.ok ? 'success' : 'error');
+        }
+    } catch (err) {
+        var msg = err && err.message ? err.message : '更换 WARP 出口 IP 失败';
+        setWarpFeedback(msg, 'error');
+        if (typeof showToast === 'function') {
+            showToast(msg, 'error');
+        }
+    } finally {
+        setWarpBusyState('rotate', false);
+    }
+}
+
+function copyWarpIp(kind) {
+    var data = warpEgressState.data;
+    var val = data ? data[kind] : '';
+    if (!val) return;
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(val).then(function () {
+            if (typeof showToast === 'function') showToast('已复制出口 IP: ' + val, 'success');
+        }).catch(function () {});
+    }
+}
+
+function closeWarpEgressMenu() {
+    var menu = document.getElementById('warpEgressMenu');
+    var btn = document.getElementById('warpEgressButton');
+    warpEgressState.open = false;
+    if (menu) {
+        menu.classList.remove('open');
+        menu.setAttribute('aria-hidden', 'true');
+    }
+    if (btn) {
+        btn.setAttribute('aria-expanded', 'false');
+    }
+}
+
+function toggleWarpEgressMenu(forceOpen) {
+    var menu = document.getElementById('warpEgressMenu');
+    var btn = document.getElementById('warpEgressButton');
+    if (!menu || !btn) return;
+    var nextOpen = typeof forceOpen === 'boolean' ? forceOpen : !warpEgressState.open;
+    if (nextOpen && typeof closeConnectionSettingsMenu === 'function') {
+        closeConnectionSettingsMenu();
+    }
+    warpEgressState.open = nextOpen;
+    menu.classList.toggle('open', nextOpen);
+    menu.setAttribute('aria-hidden', nextOpen ? 'false' : 'true');
+    btn.setAttribute('aria-expanded', nextOpen ? 'true' : 'false');
+    if (nextOpen) {
+        syncWarpEgressAdminUI();
+        checkWarpEgressStatus(false);
+    }
+}
+
+document.addEventListener('click', function (e) {
+    if (!warpEgressState.open) return;
+    var wrap = document.getElementById('warpEgressWrap');
+    if (wrap && !wrap.contains(e.target)) {
+        closeWarpEgressMenu();
+    }
+});
+
+document.addEventListener('keydown', function (e) {
+    if (e.key === 'Escape' && warpEgressState.open) {
+        closeWarpEgressMenu();
+    }
+});

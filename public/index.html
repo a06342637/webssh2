@@ -424,6 +424,82 @@
             <div class="tab-bar" id="tabBar"></div>
             <div class="topbar-metrics" id="topbarMetrics"></div>
             <div class="topbar-right">
+                <!-- Cloudflare WARP / 出口 IP 实时状态与更换下拉面板 -->
+                <div class="warp-egress-wrap" id="warpEgressWrap">
+                    <button class="tb-btn warp-egress-btn" id="warpEgressButton" type="button" onclick="toggleWarpEgressMenu()" title="出口 IP / Cloudflare WARP 状态" aria-label="出口 IP 状态" aria-haspopup="dialog" aria-expanded="false" aria-controls="warpEgressMenu">
+                        <span class="warp-dot" id="warpStatusDot" data-state="idle"></span>
+                        <svg class="warp-cloud-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="14" height="14" aria-hidden="true"><path d="M18 10h-1.26A8 8 0 109 20h9a5 5 0 000-10z"/></svg>
+                        <span class="warp-btn-label" id="warpBtnLabel">WARP</span>
+                        <svg class="warp-caret" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="12" height="12" aria-hidden="true"><polyline points="6 9 12 15 18 9"/></svg>
+                    </button>
+                    <div class="warp-egress-menu glass-card" id="warpEgressMenu" role="dialog" aria-label="Cloudflare WARP 出口状态" aria-hidden="true">
+                        <div class="warp-menu-hd">
+                            <div class="warp-menu-title">
+                                <span class="warp-menu-icon" aria-hidden="true">
+                                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="15" height="15"><path d="M18 10h-1.26A8 8 0 109 20h9a5 5 0 000-10z"/></svg>
+                                </span>
+                                <div>
+                                    <strong>Cloudflare WARP 出口</strong>
+                                    <small id="warpMenuSubtitle">点击下方检测实时出口 IP</small>
+                                </div>
+                            </div>
+                            <span class="warp-mode-badge" id="warpModeBadge" data-state="idle">未检测</span>
+                        </div>
+                        <div class="warp-menu-body">
+                            <div class="warp-ip-card">
+                                <div class="warp-ip-row">
+                                    <span class="warp-ip-label">IPv4 出口</span>
+                                    <div class="warp-ip-val-wrap">
+                                        <code class="warp-ip-val" id="warpIpv4Val">--</code>
+                                        <button type="button" class="warp-copy-btn" id="warpCopyV4Btn" onclick="copyWarpIp('ipv4')" title="复制 IPv4" aria-label="复制 IPv4" hidden>
+                                            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="12" height="12"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 01-2-2V4a2 2 0 012-2h9a2 2 0 012 2v1"/></svg>
+                                        </button>
+                                    </div>
+                                </div>
+                                <div class="warp-ip-row">
+                                    <span class="warp-ip-label">IPv6 出口</span>
+                                    <div class="warp-ip-val-wrap">
+                                        <code class="warp-ip-val" id="warpIpv6Val">--</code>
+                                        <button type="button" class="warp-copy-btn" id="warpCopyV6Btn" onclick="copyWarpIp('ipv6')" title="复制 IPv6" aria-label="复制 IPv6" hidden>
+                                            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="12" height="12"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 01-2-2V4a2 2 0 012-2h9a2 2 0 012 2v1"/></svg>
+                                        </button>
+                                    </div>
+                                </div>
+                            </div>
+                            <div class="warp-meta-grid">
+                                <div class="warp-meta-item">
+                                    <span>节点 / 地区</span>
+                                    <b id="warpColoVal">--</b>
+                                </div>
+                                <div class="warp-meta-item">
+                                    <span>探测延迟</span>
+                                    <b id="warpLatencyVal">--</b>
+                                </div>
+                                <div class="warp-meta-item">
+                                    <span>WARP 隧道</span>
+                                    <b id="warpTunnelVal">--</b>
+                                </div>
+                                <div class="warp-meta-item">
+                                    <span>检测时间</span>
+                                    <b id="warpCheckedAtVal">--</b>
+                                </div>
+                            </div>
+                            <div class="warp-feedback" id="warpFeedback" hidden></div>
+                        </div>
+                        <div class="warp-menu-ft">
+                            <button type="button" class="warp-action-btn" id="warpCheckBtn" onclick="checkWarpEgressStatus(true)">
+                                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="13" height="13"><path d="M23 4v6h-6"/><path d="M20.49 15a9 9 0 11-2.12-9.36L23 10"/></svg>
+                                <span>检测出口 IP</span>
+                            </button>
+                            <button type="button" class="warp-action-btn primary" id="warpRotateBtn" onclick="rotateWarpEgressIp()" hidden>
+                                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="13" height="13"><path d="M1 4v6h6M23 20v-6h-6"/><path d="M20.49 9A9 9 0 005.64 5.64L1 10m22 4l-4.64 4.36A9 9 0 013.51 15"/></svg>
+                                <span>更换出口 IP</span>
+                            </button>
+                        </div>
+                        <div class="warp-role-hint" id="warpRoleHint">仅脚本书签管理员账号（admin）可更换出口 IP，普通用户可随时检测。</div>
+                    </div>
+                </div>
+                <div class="topbar-sep"></div>
                 <!-- 连接设置：字体、终端配色、远程桌面选项都收纳在这个下拉里 -->
                 <div class="connection-settings-wrap">
                     <button class="tb-btn connection-settings-toggle" id="connectionSettingsButton" type="button" onclick="toggleConnectionSettingsMenu()" title="设置" aria-label="设置" aria-haspopup="menu" aria-expanded="false" aria-controls="connectionSettingsMenu">
