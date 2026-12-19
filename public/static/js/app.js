@@ -3684,6 +3684,8 @@ function toggleScriptDrawer() {
     var drawer = document.getElementById('scriptDrawer');
     var opening = !drawer.classList.contains('open');
     if (opening) {
+        if (typeof closeWarpEgressMenu === 'function') closeWarpEgressMenu();
+        if (typeof closeConnectionSettingsMenu === 'function') closeConnectionSettingsMenu();
         var sftpPanel = document.getElementById('sftpPanel');
         if (sftpPanel) sftpPanel.classList.remove('open');
     }
@@ -3702,6 +3704,8 @@ function toggleSftp() {
     var p = document.getElementById('sftpPanel');
     var wasOpen = p.classList.contains('open');
     if (!wasOpen) {
+        if (typeof closeWarpEgressMenu === 'function') closeWarpEgressMenu();
+        if (typeof closeConnectionSettingsMenu === 'function') closeConnectionSettingsMenu();
         var scriptDrawer = document.getElementById('scriptDrawer');
         if (scriptDrawer) scriptDrawer.classList.remove('open');
     }

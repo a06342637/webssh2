@@ -3633,3 +3633,30 @@ test('frontend error diagnosis surfaces self-host block and fail-closed outbound
     assert.match(setupSource, /install_egress_cli/);
     assert.match(updateScriptSource, /docker-compose\.warp\.yml/);
 });
+
+test('three-platform UI tokens, syntax integrity, mobile toolbar, and popover mutual exclusion', () => {
+    // --txt and --txt-dim tokens must be defined for RDP / login / modal readability in all themes
+    assert.match(styleSource, /--txt:\s*var\(--t1\)/);
+    assert.match(styleSource, /--txt-dim:\s*var\(--t2\)/);
+
+    // No corrupted transition fragments like ", border-color var(--tr)}" outside transition rules
+    const corruptedLines = styleSource
+        .split('\n')
+        .filter((line) => /,\s*(border-color|color|opacity|transform)\s+(var\(--tr\)|\.18s)\}\r?$/.test(line) && !/transition:/.test(line));
+    assert.equal(corruptedLines.length, 0);
+
+    // Paste Guard / Danger Guard modal header & close button styles + Zen mode topbar hiding
+    assert.match(styleSource, /\.modal-hd\s*\{/);
+    assert.match(styleSource, /\.modal-close\s*\{/);
+    assert.match(styleSource, /body\.zen-mode\s+\.term-topbar/);
+
+    // WARP dropdown topbar overflow exemption and single-row flex mobile toolbar
+    assert.match(styleSource, /\.term-topbar:has\(#warpEgressMenu\.open\)/);
+    assert.match(styleSource, /@media \(max-width: 520px\)[\s\S]*\.topbar-right\s*\{[^}]*display:\s*flex/);
+
+    // Mutual exclusion between WARP menu, Connection Settings menu, SFTP, and Script Drawer
+    assert.match(shareSource, /function toggleConnectionSettingsMenu[\s\S]*closeWarpEgressMenu/);
+    assert.match(shareSource, /function openConnectionShareModal[\s\S]*closeWarpEgressMenu/);
+    assert.match(appSource, /function toggleScriptDrawer[\s\S]*closeWarpEgressMenu/);
+    assert.match(appSource, /function toggleSftp[\s\S]*closeWarpEgressMenu/);
+});

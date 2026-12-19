@@ -39,6 +39,9 @@ function toggleConnectionSettingsMenu() {
         closeConnectionSettingsMenu();
         return;
     }
+    if (typeof closeWarpEgressMenu === 'function') {
+        closeWarpEgressMenu();
+    }
     // 色板是懒渲染的：原来由 toggleColorPicker 负责，现在配色区块内联在菜单里，
     // 改成每次展开菜单时重画一次，保证选中态跟当前主题一致。
     if (typeof renderSwatches === 'function') {
@@ -153,6 +156,7 @@ function connectionShareCryptoAvailable() {
 
 function openConnectionShareModal() {
     closeConnectionSettingsMenu();
+    if (typeof closeWarpEgressMenu === 'function') closeWarpEgressMenu();
     var session = connectionShareActiveSession();
     var modal = document.getElementById('connectionShareModal');
     if (!modal) return;
