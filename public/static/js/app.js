@@ -158,14 +158,14 @@ function esc(s) {
     });
 }
 function escAttr(s) { return esc(s); }
-function fmtB(b) { b = parseInt(b) || 0; if (!b) return '0B'; var u = ['B', 'KB', 'MB', 'GB', 'TB'], i = Math.floor(Math.log(b) / Math.log(1024)); return (b / Math.pow(1024, i)).toFixed(i > 1 ? 1 : 0) + u[i]; }
+function fmtB(b) { b = Number(b); if (!Number.isFinite(b) || b <= 0) return '0B'; var u = ['B', 'KB', 'MB', 'GB', 'TB', 'PB'], i = Math.min(u.length - 1, Math.floor(Math.log(b) / Math.log(1024))); return (b / Math.pow(1024, i)).toFixed(i > 1 ? 1 : 0) + u[i]; }
 function pct(u, t) { return Math.round((parseInt(u) || 0) / (parseInt(t) || 1) * 100); }
 function pillCls(v) { return v >= 90 ? 'danger' : v >= 70 ? 'warn' : ''; }
 
 function showToast(msg, type) {
-    type = type || 'info';
+    type = type === 'warning' ? 'warn' : (type || 'info');
     var c = document.getElementById('toastContainer');
-    var icons = { success: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="14" height="14"><path d="M22 11.08V12a10 10 0 11-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></svg>', error: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="14" height="14"><circle cx="12" cy="12" r="10"/><line x1="15" y1="9" x2="9" y2="15"/><line x1="9" y1="9" x2="15" y2="15"/></svg>', info: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="14" height="14"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>' };
+    var icons = { success: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="14" height="14"><path d="M22 11.08V12a10 10 0 11-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></svg>', error: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="14" height="14"><circle cx="12" cy="12" r="10"/><line x1="15" y1="9" x2="9" y2="15"/><line x1="9" y1="9" x2="15" y2="15"/></svg>', warn: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="14" height="14"><path d="M10.29 3.86L1.82 18a2 2 0 001.71 3h16.94a2 2 0 001.71-3L13.71 3.86a2 2 0 00-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>', info: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="14" height="14"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>' };
     var d = document.createElement('div');
     d.className = 'toast ' + type;
     d.innerHTML = (icons[type] || icons.info) + '<span>' + esc(msg) + '</span>';
@@ -193,10 +193,13 @@ function showView(id) {
 
 // ==================== Login Form ====================
 function switchAuthTab(tab) {
+    var normalized = tab === 'key' ? 'key' : 'password';
     document.querySelectorAll('.auth-tab').forEach(function (t) { t.classList.remove('active'); });
     document.querySelectorAll('.auth-panel').forEach(function (p) { p.classList.remove('active'); });
-    document.querySelector('[data-tab="' + tab + '"]').classList.add('active');
-    document.getElementById(tab === 'password' ? 'passwordAuth' : 'keyAuth').classList.add('active');
+    var tabEl = document.querySelector('[data-tab="' + normalized + '"]');
+    if (tabEl) tabEl.classList.add('active');
+    var panelEl = document.getElementById(normalized === 'password' ? 'passwordAuth' : 'keyAuth');
+    if (panelEl) panelEl.classList.add('active');
 }
 
 function togglePassword() {
@@ -229,6 +232,18 @@ document.getElementById('loginForm').addEventListener('submit', function (e) {
 
 document.addEventListener('keydown', function (e) {
     if (e.key === 'Escape') {
+        var dangerGuardModal = document.getElementById('dangerGuardModal');
+        if (dangerGuardModal && dangerGuardModal.classList.contains('show')) { closeDangerGuardModal(); return; }
+        var pasteGuardModal = document.getElementById('pasteGuardModal');
+        if (pasteGuardModal && pasteGuardModal.classList.contains('show')) { closePasteGuardModal(); return; }
+        var rdpSettingsModal = document.getElementById('rdpSettingsModal');
+        if (rdpSettingsModal && rdpSettingsModal.classList.contains('show')) { if (typeof closeRdpSettings === 'function') closeRdpSettings(); return; }
+        var sftpDirModal = document.getElementById('sftpDirModal');
+        if (sftpDirModal && sftpDirModal.classList.contains('show')) { hideSftpDirPicker(); return; }
+        var sftpRemoteModal = document.getElementById('sftpRemoteModal');
+        if (sftpRemoteModal && sftpRemoteModal.classList.contains('show')) { hideSftpRemoteModal(); return; }
+        var settingsPanel = document.getElementById('settingsPanel');
+        if (settingsPanel && settingsPanel.classList.contains('show')) { toggleSettings(); return; }
         var connBookmarkModal = document.getElementById('connBookmarkModal');
         if (connBookmarkModal && connBookmarkModal.classList.contains('show')) { closeConnBookmarkModal(); return; }
         var connBookmarkMenu = document.querySelector('.conn-bm-menu[open]');
@@ -337,6 +352,7 @@ function loadProxyConfig() {
             document.getElementById('proxyPass').value = '';
             document.getElementById('enableProxy').checked = true;
             document.getElementById('rememberProxy').checked = true;
+            if (typeof toggleProxyPanel === 'function') toggleProxyPanel();
         }
     } catch (e) { }
 }
@@ -1062,8 +1078,13 @@ function switchTab(idx, userActivated) {
         setTimeout(function () { try { s.canvas.focus(); } catch (e) { } }, 100);
         scheduleRdpResize(s);
         hideSftpPanel();
+        var scriptDrawerEl = document.getElementById('scriptDrawer');
+        if (scriptDrawerEl) scriptDrawerEl.classList.remove('open');
         setTopbarMetricsVisible(false);
-        // SSH 侧的两个对话框跟着 SSH 会话走，切到 RDP 必须收起来。
+        renderTermConnBanner(s);
+        if (typeof updateScrollBottomPill === 'function') updateScrollBottomPill(s);
+        // SSH 侧的对话框跟着 SSH 会话走，切到 RDP 必须收起来。
+        hideHostKeyMismatchModal(false);
         hideSSHAuthRetryModal(false);
         if ((prevIdx !== idx || userActivated) && s.authRetry) s.authRetry.dismissed = false;
         if (typeof updateRdpAuthRetryModalForActive === 'function') updateRdpAuthRetryModalForActive();
@@ -1072,6 +1093,7 @@ function switchTab(idx, userActivated) {
     document.body.classList.remove('active-rdp');
     if (typeof hideRdpAuthRetryModal === 'function') hideRdpAuthRetryModal(false);
     renderTermConnBanner(s);
+    if (typeof updateScrollBottomPill === 'function') updateScrollBottomPill(s);
     if (typeof requestAnimationFrame === 'function') {
         requestAnimationFrame(function () {
             if (sessions[activeIdx] !== s) return;
@@ -1625,12 +1647,13 @@ function probeSessionConnection(session) {
 
 function decodeTermChunksToText(chunks) {
     if (!chunks || !chunks.length) return '';
+    var decoder = typeof TextDecoder === 'function' ? new TextDecoder('utf-8', { fatal: false }) : null;
     var parts = [];
     for (var i = 0; i < chunks.length; i++) {
         var c = chunks[i];
         if (typeof c === 'string') parts.push(c);
         else if (c instanceof Uint8Array) {
-            if (_termDecoder) parts.push(_termDecoder.decode(c, { stream: i < chunks.length - 1 }));
+            if (decoder) parts.push(decoder.decode(c, { stream: i < chunks.length - 1 }));
             else {
                 var s = '';
                 for (var j = 0; j < c.length; j++) s += String.fromCharCode(c[j]);
@@ -1847,6 +1870,7 @@ function cancelBannerReconnect() {
     if (!s._connected) showSshDisconnected(s);
     renderTabs();
     renderTermConnBanner(s);
+    if (typeof updateScrollBottomPill === 'function') updateScrollBottomPill(s);
 }
 
 function dismissConnBanner() {
@@ -1854,6 +1878,7 @@ function dismissConnBanner() {
     if (!s) return;
     s._bannerDismissed = true;
     renderTermConnBanner(s);
+    if (typeof updateScrollBottomPill === 'function') updateScrollBottomPill(s);
 }
 
 function renderTermConnBanner(session) {
@@ -2217,10 +2242,10 @@ function connectSession(session) {
         // direct endpoint can fall back to the page's same-origin WebSocket.
         ws.onerror = function () {};
         ws.onclose = function () {
-            if (typeof clearReconnectBannerFilter === 'function') clearReconnectBannerFilter(session, true);
-            flushTermWriteQueue(session);
             if (transportTimer) { clearTimeout(transportTimer); transportTimer = null; }
             if (!isCurrentConnection() || session.ws !== ws) return;
+            if (typeof clearReconnectBannerFilter === 'function') clearReconnectBannerFilter(session, true);
+            flushTermWriteQueue(session);
             if (typeof clearSessionHeartbeatTimers === 'function') clearSessionHeartbeatTimers(session);
             else if (session.heartbeat) { clearInterval(session.heartbeat); session.heartbeat = null; }
             stopTopbarMetricsPolling(session);
@@ -2340,6 +2365,8 @@ function connectFromLogin() {
     document.getElementById('port').value = p;
 
     var session = createSession(h, p, u, sshInfo, { authType: authType });
+    // Clear sensitive credentials from login DOM immediately after building sshInfo.
+    clearLoginFormSecrets();
     showView('terminalView');
     switchTab(sessions.length - 1);
 
@@ -2348,6 +2375,55 @@ function connectFromLogin() {
         setStatus('', '就绪');
         renderScriptBookmarks();
     });
+}
+
+function clearLoginFormSecrets() {
+    ['password', 'privateKey', 'passphrase', 'proxyPass'].forEach(function (id) {
+        var el = document.getElementById(id);
+        if (el) el.value = '';
+    });
+    if (typeof protocolDrafts !== 'undefined' && protocolDrafts) {
+        if (protocolDrafts.ssh) protocolDrafts.ssh.password = '';
+        if (protocolDrafts.rdp) protocolDrafts.rdp.password = '';
+    }
+}
+
+function connectSshFromPayload(raw) {
+    if (!raw || typeof raw !== 'object') return false;
+    if (!ensureGatewayAccount()) return false;
+    var parsedHost = parseHostPortInput(raw.host || raw.hostname || '', raw.port || 22, 22);
+    if (!parsedHost.host) {
+        showToast('分享链接缺少主机地址', 'error');
+        return false;
+    }
+    var user = String(raw.user || raw.username || 'root').trim() || 'root';
+    var authType = (raw.authType === 'key' || raw.privateKey || raw.logintype === 1 || raw.loginType === 1) ? 'key' : 'password';
+    var cfg = {
+        hostname: parsedHost.host,
+        port: parsedHost.port || 22,
+        username: user,
+        logintype: authType === 'key' ? 1 : 0,
+        password: authType === 'password' ? String(raw.password || raw.pass || '') : '',
+        privateKey: authType === 'key' ? String(raw.privateKey || raw.pass || '') : '',
+        passphrase: authType === 'key' ? String(raw.passphrase || '') : ''
+    };
+    if (raw.proxy && raw.proxy.host) {
+        cfg.proxyHost = String(raw.proxy.host || '').trim();
+        cfg.proxyPort = parseInt(raw.proxy.port, 10) || 1080;
+        cfg.proxyUser = String(raw.proxy.user || '');
+        cfg.proxyPass = String(raw.proxy.pass || '');
+    }
+    var trustScope = typeof getOrCreateTrustScope === 'function' ? getOrCreateTrustScope() : '';
+    if (trustScope) cfg.trustScope = trustScope;
+    var sshInfo = encodeSSHInfoPayload(cfg);
+    var session = createSession(cfg.hostname, cfg.port, cfg.username, sshInfo, { authType: authType });
+    showView('terminalView');
+    switchTab(sessions.length - 1);
+    startSessionConnection(session, function () {
+        setStatus('', '就绪');
+        renderScriptBookmarks();
+    });
+    return true;
 }
 
 function maybeShowFirstServerInfoGuide(session) {
@@ -2392,6 +2468,28 @@ function maybeShowFirstServerInfoGuide(session) {
     }, 520);
 }
 
+function resetWorkspaceStateOnLastTabClose() {
+    document.body.classList.remove('active-rdp', 'zen-mode', 'rdp-bar-open');
+    if (typeof clearRdpBarTimers === 'function') clearRdpBarTimers();
+    var zenPill = document.getElementById('zenExitPill');
+    if (zenPill) zenPill.hidden = true;
+    var mask = document.getElementById('privacyBlurMask');
+    if (mask) mask.hidden = true;
+    var banner = document.getElementById('termConnBanner');
+    if (banner) banner.hidden = true;
+    var scrollPill = document.getElementById('termScrollBottomPill');
+    if (scrollPill) scrollPill.hidden = true;
+    hideSSHAuthRetryModal(false);
+    if (typeof hideRdpAuthRetryModal === 'function') hideRdpAuthRetryModal(false);
+    hideHostKeyMismatchModal(false);
+    if (typeof closeWarpEgressMenu === 'function') closeWarpEgressMenu();
+    if (typeof closeConnectionSettingsMenu === 'function') closeConnectionSettingsMenu();
+    var sd = document.getElementById('scriptDrawer');
+    if (sd) sd.classList.remove('open');
+    var sp = document.getElementById('sftpPanel');
+    if (sp) sp.classList.remove('open');
+}
+
 // ==================== Tab Actions ====================
 function closeTab(idx) {
     if (idx < 0 || idx >= sessions.length) return;
@@ -2404,9 +2502,7 @@ function closeTab(idx) {
         sessions.splice(idx, 1);
         if (sessions.length === 0) {
             activeIdx = -1;
-            document.body.classList.remove('active-rdp');
-            document.getElementById('scriptDrawer').classList.remove('open');
-            document.getElementById('sftpPanel').classList.remove('open');
+            resetWorkspaceStateOnLastTabClose();
             showView('loginView');
             setStatus('', '就绪');
             showToast('已断开', 'info');
@@ -2460,8 +2556,7 @@ function closeTab(idx) {
 
     if (sessions.length === 0) {
         activeIdx = -1;
-        document.getElementById('scriptDrawer').classList.remove('open');
-        document.getElementById('sftpPanel').classList.remove('open');
+        resetWorkspaceStateOnLastTabClose();
         showView('loginView');
         setStatus('', '就绪');
         showToast('已断开', 'info');
@@ -2880,7 +2975,7 @@ function recordNetworkSample(session, d) {
     if (!session || !d) return;
     var now = Date.now();
     var ifaces = Array.isArray(d.interfaces) ? d.interfaces : [];
-    if (!session._netHistory) session._netHistory = {};
+    if (!session._netHistory) session._netHistory = Object.create(null);
     function push(name, rx, tx) {
         name = name || '__main__';
         if (!session._netHistory[name]) session._netHistory[name] = [];
@@ -3933,7 +4028,7 @@ function normalizeScriptCategories(items) {
 }
 
 function cleanScriptCategoryReferences(items, categories) {
-    var valid = {};
+    var valid = Object.create(null);
     (Array.isArray(categories) ? categories : []).forEach(function (cat) { if (cat && cat.id) valid[cat.id] = true; });
     var cleaned = 0;
     (Array.isArray(items) ? items : []).forEach(function (item) {
@@ -4133,7 +4228,7 @@ function buildImportedScriptWorkspace(data) {
     if (isScriptStorageCorrupt()) return null;
     var categoryMerge = mergeImportedScriptCategories(extractImportedCategories(data));
     if (isScriptStorageCorrupt()) return null;
-    var validCategoryIds = {};
+    var validCategoryIds = Object.create(null);
     categoryMerge.categories.forEach(function (cat) { validCategoryIds[cat.id] = true; });
     var incoming = normalizeImportedScripts(extractImportedScripts(data));
     incoming.forEach(function (script) {
@@ -4774,9 +4869,13 @@ function submitAuthForm() {
 }
 
 function logoutAccount() {
+    var prevUser = currentAccount && currentAccount.username ? currentAccount.username : '';
     cancelPendingScriptSync();
     apiJSON('/api/auth/logout', { method: 'POST' })
         .then(function () {
+            if (prevUser && typeof clearConnectionShareHistoryForScope === 'function') {
+                clearConnectionShareHistoryForScope('account:' + prevUser);
+            }
             authStateGeneration++;
             applyCurrentAccount(null);
             broadcastAuthStateChange();
@@ -5115,7 +5214,7 @@ function reconcileCloudScriptConflict(data) {
     var cloudCategories = normalizeScriptCategories(data.categories);
     var categoryMerge = mergeImportedScriptCategories(cloudCategories);
     var categories = categoryMerge.categories;
-    var validCategoryIds = {};
+    var validCategoryIds = Object.create(null);
     categories.forEach(function (category) { validCategoryIds[category.id] = true; });
     var cloudScripts = normalizeCloudScripts(data.scripts);
     cloudScripts.forEach(function (script) {
@@ -6099,7 +6198,7 @@ function loadSortedScriptBookmarks() {
 }
 
 function categoryMapFromList(categories) {
-    var map = {};
+    var map = Object.create(null);
     categories.forEach(function (cat) { map[cat.id] = cat; });
     return map;
 }
@@ -6259,13 +6358,17 @@ function runPresetScript(i) {
     var preset = PRESET_SCRIPTS[i];
     if (!preset) return;
     if (activeIdx < 0 || !sessions[activeIdx] || !sessions[activeIdx].ws || sessions[activeIdx].ws.readyState !== 1) { showToast('无活动连接', 'error'); return; }
-    confirmRunCommand(preset.name, preset.cmd, function () {
+    confirmRunCommand(preset.name, preset.cmd, function (alreadyConfirmed) {
         if (activeIdx < 0 || !sessions[activeIdx]) { showToast('无活动连接', 'error'); return; }
-        if (!sendCommandToSession(sessions[activeIdx], preset.cmd)) { showToast('无活动连接', 'error'); return; }
-        showToast('已执行: ' + preset.name, 'success');
-        sessions[activeIdx].term.focus();
-        if (!recordPresetUsage(preset)) showToast('浏览器存储失败，推荐脚本排序未保存', 'error');
-        renderScriptBookmarks();
+        var onPresetSent = function () {
+            showToast('已执行: ' + preset.name, 'success');
+            if (sessions[activeIdx] && sessions[activeIdx].term) sessions[activeIdx].term.focus();
+            if (!recordPresetUsage(preset)) showToast('浏览器存储失败，推荐脚本排序未保存', 'error');
+            renderScriptBookmarks();
+        };
+        var res = sendCommandToSession(sessions[activeIdx], preset.cmd, { dangerConfirmed: !!alreadyConfirmed, onSent: onPresetSent });
+        if (res === false) { showToast('无活动连接', 'error'); return; }
+        if (res !== 'pending') onPresetSent();
     });
 }
 
@@ -6366,10 +6469,10 @@ var pendingRunCommand = null;
 // 单行命令仍然点一下就跑，不打断日常操作。
 function confirmRunCommand(name, cmd, onConfirm) {
     var dangerous = /(^|[;&|\n])\s*(reboot|shutdown|poweroff|halt|init\s+[06])\b|\b(iptables|ufw|firewalld|sshd|systemctl\s+(restart|stop|disable)|passwd\s+root)\b/i.test(cmd || '');
-    if (commandLineCount(cmd) <= 1 && !dangerous) { onConfirm(); return; }
+    if (commandLineCount(cmd) <= 1 && !dangerous) { onConfirm(false); return; }
     var modal = document.getElementById('runScriptConfirmModal');
-    if (!modal) { onConfirm(); return; }
-    pendingRunCommand = onConfirm;
+    if (!modal) { onConfirm(false); return; }
+    pendingRunCommand = function () { onConfirm(true); };
     var title = document.getElementById('runScriptConfirmTitle');
     var desc = document.getElementById('runScriptConfirmDescription');
     var preview = document.getElementById('runScriptConfirmCommand');
@@ -6396,21 +6499,25 @@ function runScript(i) {
     var b = bms[i]; if (!b) return;
     if (activeIdx < 0 || !sessions[activeIdx] || !sessions[activeIdx].ws || sessions[activeIdx].ws.readyState !== 1) { showToast('无活动连接', 'error'); return; }
     var name = b.name, cmd = b.cmd, targetId = b.id;
-    confirmRunCommand(name, cmd, function () {
+    confirmRunCommand(name, cmd, function (alreadyConfirmed) {
         if (activeIdx < 0 || !sessions[activeIdx]) { showToast('无活动连接', 'error'); return; }
-        if (!sendCommandToSession(sessions[activeIdx], cmd)) { showToast('无活动连接', 'error'); return; }
-        showToast('已执行: ' + name, 'success');
-        sessions[activeIdx].term.focus();
-        // 确认框是异步的，期间列表可能已被改动，索引对不上就不再改动排序数据。
-        var list = loadSortedScriptBookmarks();
-        var targetIndex = list.findIndex(function (entry) { return entry && entry.id === targetId; });
-        var target = targetIndex >= 0 ? list[targetIndex] : null;
-        if (!target || target.cmd !== cmd) return;
-        list.splice(targetIndex, 1);
-        list.unshift(Object.assign({}, target, { useCount: parseScriptUseCount(target) + 1, lastUsed: Date.now() }));
-        if (!saveBM(SBK, list)) { showToast('浏览器存储失败，使用次数未保存', 'error'); return; }
-        renderScriptBookmarks();
-        syncLocalScriptsIfLogged();
+        var onScriptSent = function () {
+            showToast('已执行: ' + name, 'success');
+            if (sessions[activeIdx] && sessions[activeIdx].term) sessions[activeIdx].term.focus();
+            // 确认框是异步的，期间列表可能已被改动，索引对不上就不再改动排序数据。
+            var list = loadSortedScriptBookmarks();
+            var targetIndex = list.findIndex(function (entry) { return entry && entry.id === targetId; });
+            var target = targetIndex >= 0 ? list[targetIndex] : null;
+            if (!target || target.cmd !== cmd) return;
+            list.splice(targetIndex, 1);
+            list.unshift(Object.assign({}, target, { useCount: parseScriptUseCount(target) + 1, lastUsed: Date.now() }));
+            if (!saveBM(SBK, list)) { showToast('浏览器存储失败，使用次数未保存', 'error'); return; }
+            renderScriptBookmarks();
+            syncLocalScriptsIfLogged();
+        };
+        var res = sendCommandToSession(sessions[activeIdx], cmd, { dangerConfirmed: !!alreadyConfirmed, onSent: onScriptSent });
+        if (res === false) { showToast('无活动连接', 'error'); return; }
+        if (res !== 'pending') onScriptSent();
     });
 }
 
@@ -10558,13 +10665,17 @@ function sendCmdInput() {
         showToast('无活动连接', 'error');
         return;
     }
-    if (!sendCommandToSession(sessions[activeIdx], text)) {
+    var onCmdSent = function () {
+        input.value = '';
+        input.style.height = 'auto';
+        if (sessions[activeIdx] && sessions[activeIdx].term) sessions[activeIdx].term.focus();
+    };
+    var res = sendCommandToSession(sessions[activeIdx], text, { onSent: onCmdSent });
+    if (res === false) {
         showToast('无活动连接', 'error');
         return;
     }
-    input.value = '';
-    input.style.height = 'auto';
-    sessions[activeIdx].term.focus();
+    if (res !== 'pending') onCmdSent();
 }
 
 (function () {
@@ -10617,7 +10728,7 @@ function isDefaultTermFg(c) {
 }
 
 function isDefaultTermBg(c) {
-    return !c || colorIn(c, ['#0a0a1a', '#000000', '#000', '#1a1a2e', '#0d1117', '#1e1e2e', '#282a36', '#002b36', '#2e3440', '#1a1b26', '#161616', '#0c0c1d', '#121212', '#0f172a', '#18181b', '#27272a', '#1c1917', '#e8eaf0', '#f8fafc', '#ffffff', '#fff']);
+    return !c || colorIn(c, ['#0a0a1a', '#e8eaf0']);
 }
 
 function isDefaultTermCursor(c) {
@@ -10687,7 +10798,10 @@ function refreshTerminalThemesForCurrentTheme() {
         if (s && s.term) s.term.options.theme = buildTerminalTheme(colors);
     });
     var body = document.querySelector('.term-body');
-    if (body && isDefaultTermBg(colors.bg)) body.style.background = '';
+    if (body) {
+        if (isDefaultTermBg(colors.bg)) syncTerminalSurfaceBackground('');
+        else syncTerminalSurfaceBackground(colors.bg);
+    }
     var fgInput = document.getElementById('fgCustomColor');
     var bgInput = document.getElementById('bgCustomColor');
     var cursorInput = document.getElementById('cursorCustomColor');
@@ -10752,14 +10866,16 @@ function renderSwatches() {
 
 function renderSwatchGroup(containerId, palette, active, onClick) {
     var el = document.getElementById(containerId);
+    if (!el) return;
+    var activeNorm = typeof active === 'string' ? active.toLowerCase() : '';
     el.innerHTML = palette.map(function (c) {
-        var cls = c.toLowerCase() === active.toLowerCase() ? ' active' : '';
-        return '<div class="color-swatch' + cls + '" style="background:' + c + '" data-fn="' + onClick.name + '" data-color="' + c + '" title="' + c + '"></div>';
+        var cls = c.toLowerCase() === activeNorm ? ' active' : '';
+        return '<div class="color-swatch' + cls + '" style="background:' + escAttr(c) + '" data-color="' + escAttr(c) + '" title="' + escAttr(c) + '"></div>';
     }).join('');
     el.querySelectorAll('.color-swatch').forEach(function (s) {
         s.addEventListener('click', function (e) {
             e.stopPropagation();
-            window[this.dataset.fn](this.dataset.color);
+            if (typeof onClick === 'function') onClick(this.dataset.color);
         });
     });
 }
@@ -11125,7 +11241,9 @@ function fitLoginCard() {
     var avail = loginAvailableHeight();
     if (!natural || natural <= avail) return;
 
-    var scale = Math.max(LOGIN_FIT_MIN_SCALE, avail / natural);
+    var rawScale = Math.max(LOGIN_FIT_MIN_SCALE, avail / natural);
+    // Quantize to 0.05 steps so Chromium avoids awkward fractional subpixel zoom seams.
+    var scale = Math.max(LOGIN_FIT_MIN_SCALE, Math.floor(rawScale * 20) / 20);
     container.style.zoom = scale;
     // 缩到下限仍然装不下（极矮窗口）时，退回可滚动，别把内容裁死
     // 缩到下限仍然装不下（极矮窗口）时退回可滚动。上限同样要按缩放前的
@@ -11180,22 +11298,45 @@ function applyEdgeScale(val) {
     });
 }
 
+function sanitizeCssBgImageUrl(raw) {
+    var str = String(raw || '').trim();
+    if (!str) return '';
+    if (/[\r\n\0]/.test(str)) return '';
+    try {
+        var parsed = new URL(str, location.href);
+        if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return '';
+        return parsed.href.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+    } catch (e) {
+        return '';
+    }
+}
+
+function isValidHexColor(val) {
+    return typeof val === 'string' && /^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/.test(val.trim());
+}
+
 function applyBgImage() {
     var btn = document.getElementById('bgImageSaveBtn');
-    if (btn.classList.contains('saved')) { btn.classList.remove('saved'); btn.textContent = '保存'; return; }
-    var url = document.getElementById('bgImageUrl').value.trim();
+    var rawUrl = document.getElementById('bgImageUrl').value.trim();
+    var safeUrl = rawUrl ? sanitizeCssBgImageUrl(rawUrl) : '';
+    if (rawUrl && !safeUrl) {
+        showToast('仅支持 http:// 或 https:// 图片链接', 'error');
+        return;
+    }
     var s = loadSettings();
-    s.bgImage = url;
+    s.bgImage = safeUrl;
     saveSettings(s);
-    setBgImage(url);
-    btn.classList.add('saved'); btn.textContent = '已保存';
-    showToast(url ? '背景已设置' : '背景已清除', 'success');
+    setBgImage(safeUrl);
+    if (btn) { btn.classList.add('saved'); btn.textContent = '已保存'; }
+    showToast(safeUrl ? '背景已设置' : '背景已清除', 'success');
 }
 
 function setBgImage(url) {
     var el = document.getElementById('customBg');
-    if (url) {
-        el.style.backgroundImage = 'url("' + url + '")';
+    if (!el) return;
+    var safeUrl = sanitizeCssBgImageUrl(url);
+    if (safeUrl) {
+        el.style.backgroundImage = 'url("' + safeUrl + '")';
         el.style.display = 'block';
     } else {
         el.style.backgroundImage = '';
@@ -11223,6 +11364,8 @@ function renderBgSwatches() {
 }
 
 function applyBgColorPreset(color) {
+    if (!isValidHexColor(color)) return;
+    color = color.trim();
     var s = loadSettings();
     s.bgColor = color;
     saveSettings(s);
@@ -11233,10 +11376,10 @@ function applyBgColorPreset(color) {
 
 function applyBgColorCustom() {
     var btn = document.getElementById('bgColorSaveBtn');
-    if (btn.classList.contains('saved')) { btn.classList.remove('saved'); btn.textContent = '保存'; return; }
     var color = document.getElementById('bgColorPicker').value;
+    if (!isValidHexColor(color)) return;
     applyBgColorPreset(color);
-    btn.classList.add('saved'); btn.textContent = '已保存';
+    if (btn) { btn.classList.add('saved'); btn.textContent = '已保存'; }
 }
 
 function toggleParticlesEffect() {
@@ -11309,8 +11452,24 @@ function initSettings() {
     if (s.bgImage) {
         setBgImage(s.bgImage);
     }
-    if (s.bgColor) {
-        document.documentElement.style.setProperty('--bg', s.bgColor);
+    if (s.bgColor && isValidHexColor(s.bgColor)) {
+        document.documentElement.style.setProperty('--bg', s.bgColor.trim());
+    }
+    var bgImageInput = document.getElementById('bgImageUrl');
+    if (bgImageInput && !bgImageInput._resetSaveBound) {
+        bgImageInput._resetSaveBound = true;
+        bgImageInput.addEventListener('input', function () {
+            var b = document.getElementById('bgImageSaveBtn');
+            if (b && b.classList.contains('saved')) { b.classList.remove('saved'); b.textContent = '保存'; }
+        });
+    }
+    var bgColorPicker = document.getElementById('bgColorPicker');
+    if (bgColorPicker && !bgColorPicker._resetSaveBound) {
+        bgColorPicker._resetSaveBound = true;
+        bgColorPicker.addEventListener('input', function () {
+            var b = document.getElementById('bgColorSaveBtn');
+            if (b && b.classList.contains('saved')) { b.classList.remove('saved'); b.textContent = '保存'; }
+        });
     }
     if (s.particles === false) {
         document.getElementById('particles').style.display = 'none';
@@ -11349,7 +11508,7 @@ function parseUrlLoginPath(pathname) {
     // 不排除的话它正好落进下面的「ip/password」两段格式：开了旧路径登录会去连
     // 一台叫 "s" 的主机；没开则会误报「旧式快速登录已禁用」，并把地址栏连同
     // fragment 里的解密密钥一起清掉，分享链接直接打不开。
-    if (/^s\/[A-Za-z0-9_-]{16,128}$/.test(path)) return null;
+    if (/^s\/[A-Za-z0-9_-]{8,128}$/.test(path)) return null;
 
     var parts = path.split('/');
     var host, port, user, pass, authType;
@@ -11746,7 +11905,7 @@ if (categoryNameEl) categoryNameEl.addEventListener('keydown', function (e) {
     function applyPasswordStoragePolicy(enabled) {
         savePasswords = enabled === true;
         if (savePasswords) {
-            loadProxyConfig();
+            if (typeof renderConnBookmarks === 'function') renderConnBookmarks();
             return;
         }
         var bookmarks = loadBM(CBK);
@@ -11767,6 +11926,7 @@ if (categoryNameEl) categoryNameEl.addEventListener('keydown', function (e) {
         } catch (e) { }
         var proxyPassword = document.getElementById('proxyPass');
         if (proxyPassword) proxyPassword.value = '';
+        if (typeof renderConnBookmarks === 'function') renderConnBookmarks();
     }
 
     function applyServerConfig(cfg) {
@@ -11866,12 +12026,14 @@ if (categoryNameEl) categoryNameEl.addEventListener('keydown', function (e) {
         var active = getActiveSession();
         if (key === 'w') {
             event.preventDefault();
+            event.stopPropagation();
             if (active && active.kind !== 'rdp' && active._connected) {
                 sendTerminalInput(active, '\x17');
             }
             notifyShortcutGuardOnce('w', '已拦截 Ctrl+W 防止误关浏览器标签页（已转发删除前词到终端）');
         } else if (key === 'r') {
             event.preventDefault();
+            event.stopPropagation();
             if (active && active.kind !== 'rdp' && active._connected) {
                 sendTerminalInput(active, '\x12');
             }
@@ -12048,8 +12210,22 @@ if (categoryNameEl) categoryNameEl.addEventListener('keydown', function (e) {
         var sftpPanel = document.getElementById('sftpPanel');
         var sftpBody = document.getElementById('sftpBody');
         if (!sftpPanel || !sftpPanel.classList.contains('open') || !sftpBody) return false;
+        // Never hijack typing inside any modal, remote file editor, command bar, or form input.
+        if (document.querySelector('.modal-overlay.show, .settings-panel.show')) return false;
+        var nodes = [event && event.target, document.activeElement];
+        for (var ni = 0; ni < nodes.length; ni++) {
+            var el = nodes[ni];
+            if (!el || !el.tagName) continue;
+            var tag = el.tagName.toUpperCase();
+            if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || el.isContentEditable) {
+                return false;
+            }
+            if (el.closest && el.closest('.remote-editor-window, .cmd-bar, .modal-overlay')) {
+                return false;
+            }
+        }
         var activeEl = document.activeElement;
-        if (activeEl && (activeEl.id === 'sftpPath' || activeEl.id === 'sftpSearchInput' || (activeEl.classList && activeEl.classList.contains('xterm-helper-textarea')))) {
+        if (activeEl && activeEl !== document.body && !sftpPanel.contains(activeEl)) {
             return false;
         }
         var rows = Array.prototype.slice.call(sftpBody.querySelectorAll('.sftp-row'));
@@ -12103,14 +12279,35 @@ if (categoryNameEl) categoryNameEl.addEventListener('keydown', function (e) {
             return;
         }
 
-        // Global Esc: close open command palette / overlays / drawers & return focus to terminal
+        // Global Esc: close open command palette / menus / drawers only when no higher modal is open
         if (event.key === 'Escape') {
-            if (paletteOpen) { event.preventDefault(); closeCommandPalette(true); return; }
+            if (paletteOpen) { event.preventDefault(); event.stopPropagation(); closeCommandPalette(true); return; }
+            var openModal = document.querySelector('.modal-overlay.show, .settings-panel.show');
+            if (openModal) return;
+            var warpMenuEl = document.getElementById('warpEgressMenu');
+            if (warpMenuEl && warpMenuEl.classList.contains('open')) {
+                event.preventDefault();
+                event.stopPropagation();
+                if (typeof closeWarpEgressMenu === 'function') closeWarpEgressMenu();
+                return;
+            }
+            var connSettingsEl = document.getElementById('connectionSettingsMenu');
+            if (connSettingsEl && connSettingsEl.classList.contains('show')) {
+                event.preventDefault();
+                event.stopPropagation();
+                if (typeof closeConnectionSettingsMenu === 'function') closeConnectionSettingsMenu();
+                return;
+            }
             var ctxMenu = document.getElementById('ctxMenu');
-            if (ctxMenu && ctxMenu.classList.contains('show')) { ctxMenu.classList.remove('show'); focusActiveTerminal(); return; }
+            if (ctxMenu && ctxMenu.classList.contains('show')) { event.preventDefault(); event.stopPropagation(); ctxMenu.classList.remove('show'); focusActiveTerminal(); return; }
+            var sftpSearch = document.getElementById('sftpSearchInput');
+            if (sftpSearch && document.activeElement === sftpSearch && sftpSearch.value) {
+                return;
+            }
             var sftpPanel = document.getElementById('sftpPanel');
             if (sftpPanel && sftpPanel.classList.contains('open')) {
                 event.preventDefault();
+                event.stopPropagation();
                 if (typeof hideSftpPanel === 'function') hideSftpPanel();
                 focusActiveTerminal();
                 return;
@@ -12118,6 +12315,7 @@ if (categoryNameEl) categoryNameEl.addEventListener('keydown', function (e) {
             var scriptDrawer = document.getElementById('scriptDrawer');
             if (scriptDrawer && scriptDrawer.classList.contains('open')) {
                 event.preventDefault();
+                event.stopPropagation();
                 scriptDrawer.classList.remove('open');
                 focusActiveTerminal();
                 return;
@@ -12177,6 +12375,12 @@ function confirmPasteGuard() {
             if (e.target === pasteModal) closePasteGuardModal();
         });
     }
+    var dangerModal = document.getElementById('dangerGuardModal');
+    if (dangerModal) {
+        dangerModal.addEventListener('click', function (e) {
+            if (e.target === dangerModal) closeDangerGuardModal();
+        });
+    }
     if (typeof window.termPaste === 'function') {
         var originalTermPaste = window.termPaste;
         window.termPaste = function () {
@@ -12188,16 +12392,18 @@ function confirmPasteGuard() {
             var targetGen = targetSession._connectGeneration || 0;
             navigator.clipboard.readText().then(function (text) {
                 if (!text || (targetSession._connectGeneration || 0) !== targetGen) return;
-                if (/\r?\n/.test(text.trim())) {
+                // Check UNTRIMMED text so single-line commands ending with \n or dangerous commands
+                // can never bypass confirmation and execute immediately.
+                var hasNewline = /[\r\n]/.test(text);
+                var dangerous = typeof isDangerousCommand === 'function' && isDangerousCommand(text);
+                if (hasNewline || dangerous) {
                     openPasteGuardModal(text, function (confirmedText) {
                         if ((targetSession._connectGeneration || 0) !== targetGen) return;
-                        sendCommandToSession(targetSession, confirmedText);
-                        if (targetSession.term) try { targetSession.term.focus(); } catch (e) { }
+                        pasteTextToSshSession(targetSession, confirmedText);
                     });
                     return;
                 }
-                sendTerminalInput(targetSession, text);
-                if (targetSession.term) try { targetSession.term.focus(); } catch (e) { }
+                pasteTextToSshSession(targetSession, text);
             }).catch(function () {
                 originalTermPaste.apply(window, arguments);
             });
@@ -12333,12 +12539,15 @@ function unlockPrivacyMask() {
     // Wrap sendCommandToSession with Danger Guard soft interception
     if (typeof window.sendCommandToSession === 'function') {
         var origSendCmd = window.sendCommandToSession;
-        window.sendCommandToSession = function (session, cmd) {
-            if (session && isDangerousCommand(cmd)) {
+        window.sendCommandToSession = function (session, cmd, opts) {
+            opts = opts || {};
+            if (session && !opts.dangerConfirmed && isDangerousCommand(cmd)) {
                 openDangerGuardModal(session.hostname, cmd, function () {
-                    origSendCmd(session, cmd);
+                    if (origSendCmd(session, cmd) && typeof opts.onSent === 'function') {
+                        opts.onSent();
+                    }
                 });
-                return false;
+                return 'pending';
             }
             return origSendCmd(session, cmd);
         };
@@ -12423,7 +12632,7 @@ function unlockPrivacyMask() {
     });
 
     function hasOpenOverlayModal() {
-        return !!document.querySelector('.modal-overlay.show, .modal.show, .modal-bg.show, .settings-drawer.open');
+        return !!document.querySelector('.modal-overlay.show, .modal.show, .modal-bg.show, .settings-panel.show');
     }
 
     function isNonTerminalFormControl(target) {
@@ -12478,9 +12687,16 @@ function unlockPrivacyMask() {
                 event.preventDefault();
                 lockPrivacyMask();
             }
-        } else if (event.key === 'Escape' && document.body.classList.contains('zen-mode')) {
-            event.preventDefault();
-            toggleZenMode();
+        } else if (event.key === 'Escape' && document.body.classList.contains('zen-mode') && !hasOpenOverlayModal()) {
+            var sftpOpen = !!(document.getElementById('sftpPanel') && document.getElementById('sftpPanel').classList.contains('open'));
+            var scriptOpen = !!(document.getElementById('scriptDrawer') && document.getElementById('scriptDrawer').classList.contains('open'));
+            var warpOpen = !!(document.getElementById('warpEgressMenu') && document.getElementById('warpEgressMenu').classList.contains('open'));
+            var connSettingsOpen = !!(document.getElementById('connectionSettingsMenu') && document.getElementById('connectionSettingsMenu').classList.contains('show'));
+            if (!sftpOpen && !scriptOpen && !warpOpen && !connSettingsOpen) {
+                event.preventDefault();
+                event.stopPropagation();
+                toggleZenMode();
+            }
         }
     }, true);
 })();
@@ -12773,6 +12989,12 @@ function copyWarpIp(kind) {
     var data = getWarpEgressState().data;
     var val = data ? data[kind] : '';
     if (!val) return;
+    if (typeof copyTextToClipboard === 'function') {
+        copyTextToClipboard(val).then(function (ok) {
+            if (ok && typeof showToast === 'function') showToast('已复制出口 IP: ' + val, 'success');
+        }).catch(function () {});
+        return;
+    }
     if (navigator.clipboard && navigator.clipboard.writeText) {
         navigator.clipboard.writeText(val).then(function () {
             if (typeof showToast === 'function') showToast('已复制出口 IP: ' + val, 'success');
@@ -12791,6 +13013,11 @@ function closeWarpEgressMenu() {
     if (btn) {
         btn.setAttribute('aria-expanded', 'false');
     }
+    var topbar = document.querySelector('.term-topbar');
+    var connMenu = document.getElementById('connectionSettingsMenu');
+    if (topbar && (!connMenu || !connMenu.classList.contains('show'))) {
+        topbar.classList.remove('topbar-menu-open');
+    }
 }
 
 function toggleWarpEgressMenu(forceOpen) {
@@ -12806,6 +13033,8 @@ function toggleWarpEgressMenu(forceOpen) {
     menu.classList.toggle('open', nextOpen);
     menu.setAttribute('aria-hidden', nextOpen ? 'false' : 'true');
     btn.setAttribute('aria-expanded', nextOpen ? 'true' : 'false');
+    var topbar = document.querySelector('.term-topbar');
+    if (topbar) topbar.classList.toggle('topbar-menu-open', nextOpen);
     if (nextOpen) {
         syncWarpEgressAdminUI();
         checkWarpEgressStatus(false);

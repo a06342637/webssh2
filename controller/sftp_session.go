@@ -439,10 +439,23 @@ func CloseSFTPSession(c *gin.Context) *ResponseBody {
 		return &responseBody
 	}
 	clientID := requestIP(c)
+	callerTrustScope := ""
+	if value, exists := c.Get(trustScopeContextKey); exists {
+		if normalized, normErr := core.NormalizeTrustScope(fmt.Sprint(value)); normErr == nil {
+			callerTrustScope = normalized
+		}
+	} else if cookieVal, cookieErr := c.Cookie(trustScopeCookieName); cookieErr == nil {
+		if normalized, normErr := core.NormalizeTrustScope(cookieVal); normErr == nil {
+			callerTrustScope = normalized
+		}
+	}
 	var entries []*sftpSessionEntry
 	sftpSessionRegistry.Lock()
 	for key, entry := range sftpSessionRegistry.entries {
 		if entry.clientID != clientID || entry.sessionID != sessionID {
+			continue
+		}
+		if entry.trustScope != "" && entry.trustScope != callerTrustScope {
 			continue
 		}
 		delete(sftpSessionRegistry.entries, key)
@@ -454,7 +467,25 @@ func CloseSFTPSession(c *gin.Context) *ResponseBody {
 	}
 	sftpSessionRegistry.Unlock()
 	for _, entry := range entries {
-		entry.opMu.Lock()
+		if err := entry.opMu.LockContext(c.Request.Context()); err != nil {
+			// Request canceled/timed out while an operation held opMu; avoid blocking
+			// indefinitely and close any idle handle asynchronously once released.
+			go func(e *sftpSessionEntry) {
+				e.opMu.Lock()
+				e.closed = true
+				if e.idleTimer != nil {
+					e.idleTimer.Stop()
+					e.idleTimer = nil
+				}
+				client := e.client
+				e.client = nil
+				if client != nil {
+					client.Close()
+				}
+				e.opMu.Unlock()
+			}(entry)
+			continue
+		}
 		entry.closed = true
 		if entry.idleTimer != nil {
 			entry.idleTimer.Stop()

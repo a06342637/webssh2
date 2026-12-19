@@ -247,7 +247,7 @@ func main() {
 		api.GET("/admin/bookmarks/backup", controller.AdminExportScriptBookmarks)
 		api.GET("/admin/version", controller.AdminVersion)
 		api.GET("/admin/update/status", controller.AdminUpdateStatus)
-		api.GET("/egress/status", controller.WarpEgressStatusHandler)
+		api.GET("/egress/status", requireGatewayAuth, controller.WarpEgressStatusHandler)
 		// 分享链接的接收方通常没有本站账号，所以读取刻意不要求登录。
 		// 拿到的只是密文，解密密钥在链接的 # 之后，从不到达服务端。
 		api.GET("/share/:token", controller.GetShare)
@@ -261,7 +261,7 @@ func main() {
 		accountWrites.POST("/auth/logout", controller.AuthLogout)
 		accountWrites.PUT("/auth/preferences", controller.AuthSetPreferences)
 		accountWrites.POST("/scripts/sync", controller.SyncScriptBookmarks)
-		accountWrites.POST("/share", controller.CreateShare)
+		accountWrites.POST("/share", requireGatewayAuth, controller.CreateShare)
 		accountWrites.DELETE("/shares/:id", controller.DeleteShare)
 		accountWrites.POST("/admin/accounts", controller.AdminCreateAccount)
 		accountWrites.PUT("/admin/accounts", controller.AdminUpdateAccount)
@@ -290,7 +290,7 @@ func main() {
 		}
 	})
 	server.GET("/rdp", func(c *gin.Context) {
-		if !gatewayAuth(c) {
+		if !gatewayAuth(c) || !controller.AllowTerminalConnectAttempt(c) {
 			return
 		}
 		controller.RdpWs(c)
@@ -318,7 +318,7 @@ func main() {
 		}
 	})
 	server.GET("/sysinfo/net", func(c *gin.Context) {
-		if !gatewayAuth(c) {
+		if !gatewayAuth(c) || !controller.AllowTerminalConnectAttempt(c) {
 			return
 		}
 		controller.SysInfoNetWs(c)

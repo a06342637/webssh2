@@ -66,10 +66,9 @@ utf8_char_count() {
     printf '%s' "$count"
 }
 
-# 使用 Compose .env 的单引号值，避免密码里的 $ 被变量插值。
-# Compose dotenv 支持用 \' 表示单引号；其他字符（含反斜杠和双引号）保持原样。
+# 使用 Compose .env 双引号转义，避免单引号、反斜杠、双引号和 $ 破坏解析或触发变量插值。
 escape_dotenv_value() {
-    printf '%s' "$1" | sed "s/'/\\\\'/g"
+    printf '%s' "$1" | tr -d '\r\n' | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' -e 's/\$/\\$/g'
 }
 
 # ── 1. 端口 ──────────────────────────────────────────────────────────────────
@@ -93,8 +92,10 @@ printf "是否仅允许本机反向代理访问？(y=仅监听 127.0.0.1  [回�
 IFS= read -r PUBLIC_BIND_INPUT
 if [ "$PUBLIC_BIND_INPUT" = "y" ] || [ "$PUBLIC_BIND_INPUT" = "Y" ]; then
     BIND_ADDRESS=127.0.0.1
+    TRUSTED_PROXIES_VALUE="127.0.0.1,::1"
 else
     BIND_ADDRESS=0.0.0.0
+    TRUSTED_PROXIES_VALUE=""
 fi
 
 # ── 2. 页脚 ──────────────────────────────────────────────────────────────────
@@ -286,7 +287,7 @@ fi
 {
     if [ -f .env ]; then
         awk '
-            /^[[:space:]]*(PORT|BIND_ADDRESS|SHOW_FOOTER|WEBSSH_REQUIRE_ACCOUNT|WEBSSH_ADMIN_USER|WEBSSH_ADMIN_PASSWORD|WEBSSH_ENABLE_SELF_UPDATE|WEBSSH_HOST_PROJECT_DIR|COMPOSE_FILE|AUTH_INFO|WEBSSH_SELF_HOSTS|WEBSSH_EGRESS_MODE|WEBSSH_OUTBOUND_PROXY|WEBSSH_REQUIRE_OUTBOUND_PROXY)[[:space:]]*=/ { next }
+            /^[[:space:]]*(PORT|BIND_ADDRESS|SHOW_FOOTER|WEBSSH_REQUIRE_ACCOUNT|WEBSSH_ADMIN_USER|WEBSSH_ADMIN_PASSWORD|WEBSSH_ENABLE_SELF_UPDATE|WEBSSH_HOST_PROJECT_DIR|COMPOSE_FILE|AUTH_INFO|WEBSSH_SELF_HOSTS|WEBSSH_EGRESS_MODE|WEBSSH_OUTBOUND_PROXY|WEBSSH_REQUIRE_OUTBOUND_PROXY|WEBSSH_TRUSTED_PROXIES)[[:space:]]*=/ { next }
             { print }
         ' .env
     fi
@@ -294,19 +295,20 @@ fi
     printf 'BIND_ADDRESS=%s\n' "$BIND_ADDRESS"
     printf 'SHOW_FOOTER=%s\n' "$SHOW_FOOTER"
     printf 'WEBSSH_REQUIRE_ACCOUNT=%s\n' "$REQUIRE_ACCOUNT"
-    printf "WEBSSH_ADMIN_USER='%s'\n" "$(escape_dotenv_value "$ADMIN_USER")"
-    printf "WEBSSH_ADMIN_PASSWORD='%s'\n" "$(escape_dotenv_value "$ADMIN_PASS")"
+    printf 'WEBSSH_ADMIN_USER="%s"\n' "$(escape_dotenv_value "$ADMIN_USER")"
+    printf 'WEBSSH_ADMIN_PASSWORD="%s"\n' "$(escape_dotenv_value "$ADMIN_PASS")"
     printf 'WEBSSH_ENABLE_SELF_UPDATE=%s\n' "$ENABLE_SELF_UPDATE"
-    printf "WEBSSH_HOST_PROJECT_DIR='%s'\n" "$(escape_dotenv_value "$HOST_PROJECT_DIR")"
+    printf 'WEBSSH_HOST_PROJECT_DIR="%s"\n' "$(escape_dotenv_value "$HOST_PROJECT_DIR")"
     printf 'COMPOSE_FILE=%s\n' "$COMPOSE_FILES"
     printf 'WEBSSH_EGRESS_MODE=%s\n' "$EGRESS_MODE_VALUE"
+    printf 'WEBSSH_TRUSTED_PROXIES="%s"\n' "$(escape_dotenv_value "$TRUSTED_PROXIES_VALUE")"
     if [ -n "$SELF_HOSTS_VALUE" ]; then
-        printf "WEBSSH_SELF_HOSTS='%s'\n" "$(escape_dotenv_value "$SELF_HOSTS_VALUE")"
+        printf 'WEBSSH_SELF_HOSTS="%s"\n' "$(escape_dotenv_value "$SELF_HOSTS_VALUE")"
     fi
-    printf "WEBSSH_OUTBOUND_PROXY='%s'\n" "$(escape_dotenv_value "$OUTBOUND_PROXY_VALUE")"
+    printf 'WEBSSH_OUTBOUND_PROXY="%s"\n' "$(escape_dotenv_value "$OUTBOUND_PROXY_VALUE")"
     printf 'WEBSSH_REQUIRE_OUTBOUND_PROXY=%s\n' "$REQUIRE_OUTBOUND_PROXY_VALUE"
     if [ -n "$AUTH_INFO" ]; then
-        printf "AUTH_INFO='%s'\n" "$(escape_dotenv_value "$AUTH_INFO")"
+        printf 'AUTH_INFO="%s"\n' "$(escape_dotenv_value "$AUTH_INFO")"
     fi
 } > "$ENV_TMP"
 chmod 600 "$ENV_TMP"

@@ -725,7 +725,6 @@ func PreviewFile(c *gin.Context) *ResponseBody {
 	release, ok := acquireSSHSlot(c)
 	if !ok {
 		responseBody.Msg = "SSH 连接任务过多，请稍后重试"
-		c.JSON(http.StatusTooManyRequests, responseBody)
 		return &responseBody
 	}
 	defer release()
@@ -781,6 +780,10 @@ func PreviewFile(c *gin.Context) *ResponseBody {
 	c.Header("Content-Length", strconv.FormatInt(info.Size(), 10))
 	c.Header("Cache-Control", "no-store")
 	c.Header("Accept-Ranges", "none")
+	c.Header("Cross-Origin-Resource-Policy", "same-origin")
+	if spec.MIME == "image/svg+xml" {
+		c.Header("Content-Security-Policy", "sandbox; default-src 'none'; style-src 'unsafe-inline'")
+	}
 	c.Header("X-WebSSH-Preview-Kind", spec.Kind)
 	c.Header("X-WebSSH-File-Size", strconv.FormatInt(info.Size(), 10))
 	c.Header("Access-Control-Expose-Headers", "Content-Disposition, Content-Length, X-WebSSH-Preview-Kind, X-WebSSH-File-Size")
@@ -1098,6 +1101,46 @@ func validateUploadSubdirectory(value string) (string, error) {
 	return cleaned, nil
 }
 
+const uploadReadIdleTimeout = 60 * time.Second
+
+type idleDeadlineReadCloser struct {
+	controller *http.ResponseController
+	rc         io.ReadCloser
+	timeout    time.Duration
+}
+
+func (r idleDeadlineReadCloser) Read(p []byte) (int, error) {
+	if r.controller != nil {
+		_ = r.controller.SetReadDeadline(time.Now().Add(r.timeout))
+	}
+	return r.rc.Read(p)
+}
+
+func (r idleDeadlineReadCloser) Close() error {
+	if r.controller != nil {
+		_ = r.controller.SetReadDeadline(time.Time{})
+	}
+	return r.rc.Close()
+}
+
+func wrapUploadIdleReadDeadline(c *gin.Context, maxBytes int64) func() {
+	rc := http.NewResponseController(c.Writer)
+	_ = rc.SetReadDeadline(time.Now().Add(uploadReadIdleTimeout))
+	limited := http.MaxBytesReader(c.Writer, c.Request.Body, maxBytes)
+	c.Request.Body = idleDeadlineReadCloser{controller: rc, rc: limited, timeout: uploadReadIdleTimeout}
+	return func() { _ = rc.SetReadDeadline(time.Time{}) }
+}
+
+func scopedUploadProgressKey(c *gin.Context, id string) string {
+	id = strings.TrimSpace(id)
+	if id == "" || len(id) > 128 {
+		return ""
+	}
+	scope, _ := requestTrustScope(c)
+	sum := sha256.Sum256([]byte(scope + "\x00" + id))
+	return hex.EncodeToString(sum[:])
+}
+
 func UploadFile(c *gin.Context) *ResponseBody {
 	responseBody := ResponseBody{Msg: "success"}
 	defer TimeCost(time.Now(), &responseBody)
@@ -1110,7 +1153,8 @@ func UploadFile(c *gin.Context) *ResponseBody {
 	// Parse multipart fields incrementally. The browser sends connection
 	// metadata before the file part, so file bytes go directly to the remote
 	// SFTP temp file instead of being spooled on this server's disk.
-	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, uploadMaxBytes()+(1<<20))
+	clearReadDeadline := wrapUploadIdleReadDeadline(c, uploadMaxBytes()+(1<<20))
+	defer clearReadDeadline()
 	multipartReader, err := c.Request.MultipartReader()
 	if err != nil {
 		responseBody.Msg = fmt.Errorf("invalid multipart upload: %w", err).Error()
@@ -1188,7 +1232,8 @@ func UploadFile(c *gin.Context) *ResponseBody {
 			}
 			pathArr = append(pathArr, filename)
 			limitedFile := &io.LimitedReader{R: part, N: uploadMaxBytes() + 1}
-			err = client.UploadChecked(c.Request.Context(), limitedFile, fields["id"], strings.Join(pathArr, "/"), func() error {
+			progressKey := scopedUploadProgressKey(c, fields["id"])
+			err = client.UploadChecked(c.Request.Context(), limitedFile, progressKey, strings.Join(pathArr, "/"), func() error {
 				if limitedFile.N == 0 {
 					return fmt.Errorf("upload file too large")
 				}
@@ -1683,6 +1728,10 @@ func writeRemoteDirectoryArchiveViaSFTP(ctx context.Context, client *sftp.Client
 }
 
 func downloadRemoteDirectoryArchive(c *gin.Context, sshClient *core.SSHClient, requestedPath, sourcePath string, responseBody *ResponseBody) {
+	downloadRemoteDirectoryArchiveWithCleanupConfig(c, sshClient, nil, requestedPath, sourcePath, responseBody)
+}
+
+func downloadRemoteDirectoryArchiveWithCleanupConfig(c *gin.Context, sshClient *core.SSHClient, cleanupConfig *core.SSHClient, requestedPath, sourcePath string, responseBody *ResponseBody) {
 	archiveCtx, cancelArchive := context.WithTimeout(c.Request.Context(), folderArchiveJobMaxRun)
 	defer cancelArchive()
 	stopCancellation := closeSSHOnContextDone(archiveCtx, sshClient)
@@ -1698,10 +1747,10 @@ func downloadRemoteDirectoryArchive(c *gin.Context, sshClient *core.SSHClient, r
 	if archivePath != "" {
 		defer func() {
 			stopCancellation()
-			cleanupCtx, stopCleanup := context.WithTimeout(context.Background(), folderArchiveCleanupTimeout)
+			cleanupCtx, stopCleanup := context.WithTimeout(core.CopyEgressRequestContext(context.Background(), c.Request.Context()), folderArchiveCleanupTimeout)
 			defer stopCleanup()
 			defer scrubSFTPSessionCredentials(sshClient)
-			if cleanupErr := cleanupRemoteFolderArchive(cleanupCtx, sshClient, archivePath); cleanupErr != nil {
+			if cleanupErr := cleanupRemoteFolderArchiveWithConfig(cleanupCtx, sshClient, cleanupConfig, archivePath); cleanupErr != nil {
 				log.Printf("could not remove remote folder archive %q: %v", archivePath, cleanupErr)
 			}
 		}()
@@ -1773,6 +1822,8 @@ func DownloadFile(c *gin.Context) *ResponseBody {
 		c.JSON(http.StatusBadRequest, responseBody)
 		return &responseBody
 	}
+	cleanupConfig := cloneSFTPClientConfig(sshClient)
+	defer scrubSFTPSessionCredentials(&cleanupConfig)
 	if err := createFileSFTPClient(c.Request.Context(), &sshClient); err != nil {
 		fmt.Println(err)
 		responseBody.Msg = err.Error()
@@ -1803,7 +1854,7 @@ func DownloadFile(c *gin.Context) *ResponseBody {
 			return &responseBody
 		}
 		defer releaseArchive()
-		downloadRemoteDirectoryArchive(c, &sshClient, path, resolvedPath, &responseBody)
+		downloadRemoteDirectoryArchiveWithCleanupConfig(c, &sshClient, &cleanupConfig, path, resolvedPath, &responseBody)
 		return &responseBody
 	}
 	if !fileInfo.Mode().IsRegular() {
@@ -1903,6 +1954,7 @@ func RemoteDownloadFile(c *gin.Context) *ResponseBody {
 		return &responseBody
 	}
 	httpClient := newRemoteDownloadClient()
+	defer httpClient.CloseIdleConnections()
 	req, err := newRemoteDownloadRequest(c.Request.Context(), rawURL)
 	if err != nil {
 		responseBody.Msg = err.Error()
@@ -2103,6 +2155,16 @@ func UploadProgressWs(c *gin.Context) *ResponseBody {
 		return &responseBody
 	}
 	defer unregisterCloser()
+	progressKey := scopedUploadProgressKey(c, id)
+	doneCh := make(chan struct{})
+	go func() {
+		defer close(doneCh)
+		for {
+			if _, _, readErr := wsConn.ReadMessage(); readErr != nil {
+				return
+			}
+		}
+	}()
 	ticker := time.NewTicker(300 * time.Millisecond)
 	defer ticker.Stop()
 	waitTimer := time.NewTimer(30 * time.Second)
@@ -2112,7 +2174,7 @@ func UploadProgressWs(c *gin.Context) *ResponseBody {
 		var total int64
 		var found bool
 		core.WcMu.Lock()
-		if counter := core.WcMap[id]; counter != nil {
+		if counter := core.WcMap[progressKey]; counter != nil {
 			total = atomic.LoadInt64(&counter.Total)
 			found = true
 		}
@@ -2135,6 +2197,10 @@ func UploadProgressWs(c *gin.Context) *ResponseBody {
 			return &responseBody
 		}
 		select {
+		case <-doneCh:
+			return &responseBody
+		case <-c.Request.Context().Done():
+			return &responseBody
 		case <-ticker.C:
 		case <-waitTimer.C:
 			if !ready {

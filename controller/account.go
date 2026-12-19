@@ -607,7 +607,7 @@ func newSessionToken() (string, error) {
 }
 
 func setLoginCookie(c *gin.Context, token string, expires time.Time) {
-	secure := c.Request.TLS != nil || strings.EqualFold(c.GetHeader("X-Forwarded-Proto"), "https")
+	secure := requestExternalScheme(c.Request) == "https"
 	http.SetCookie(c.Writer, &http.Cookie{
 		Name:     sessionCookieName,
 		Value:    token,
@@ -621,7 +621,7 @@ func setLoginCookie(c *gin.Context, token string, expires time.Time) {
 }
 
 func clearLoginCookie(c *gin.Context) {
-	secure := c.Request.TLS != nil || strings.EqualFold(c.GetHeader("X-Forwarded-Proto"), "https")
+	secure := requestExternalScheme(c.Request) == "https"
 	http.SetCookie(c.Writer, &http.Cookie{
 		Name:     sessionCookieName,
 		Value:    "",
@@ -947,6 +947,9 @@ func AuthChangePassword(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, gin.H{"ok": false, "msg": "账号数据库未初始化"})
 		return
 	}
+	if !allowAuthAttempt(c, "change-password", 15, 5*time.Minute) {
+		return
+	}
 	username, ok := requireAccount(c)
 	if !ok {
 		return
@@ -991,6 +994,12 @@ func AuthChangePassword(c *gin.Context) {
 
 	currentToken, _ := c.Cookie(sessionCookieName)
 	accountStore.mu.Lock()
+	if !accountStore.sessionMatchesAccountLocked(currentToken, username) {
+		accountStore.mu.Unlock()
+		clearLoginCookie(c)
+		c.JSON(http.StatusUnauthorized, gin.H{"ok": false, "msg": "登录会话已失效，请重新登录"})
+		return
+	}
 	user, exists = accountStore.db.Users[username]
 	if !exists {
 		accountStore.mu.Unlock()
@@ -1715,7 +1724,7 @@ func shellQuote(s string) string {
 }
 
 func gitOutput(ctx context.Context, dir string, args ...string) (string, error) {
-	cmdArgs := append([]string{"-C", dir}, args...)
+	cmdArgs := append([]string{"-c", "safe.directory=" + dir, "-C", dir}, args...)
 	cmd := exec.CommandContext(ctx, "git", cmdArgs...)
 	out, err := cmd.CombinedOutput()
 	return strings.TrimSpace(string(out)), err
@@ -2039,8 +2048,12 @@ func readVersionInfo() (gin.H, error) {
 	sourceVersion := gitRefAppVersion(ctx, dir, "HEAD", currentVersion)
 	latestVersion := sourceVersion
 	if latestCommit != "" && latestCommit != currentCommit {
-		if _, err := gitOutput(ctx, dir, "fetch", "--no-tags", "origin", remoteRef); err == nil {
-			latestVersion = gitRefAppVersion(ctx, dir, "FETCH_HEAD", sourceVersion)
+		// Skip mutating .git/FETCH_HEAD while an updater container is active.
+		runningUpdater, _ := runningUpdateHelper(ctx)
+		if runningUpdater == "" {
+			if _, err := gitOutput(ctx, dir, "fetch", "--no-tags", "origin", remoteRef); err == nil {
+				latestVersion = gitRefAppVersion(ctx, dir, "FETCH_HEAD", sourceVersion)
+			}
 		}
 	}
 	info := versionDisplayInfo(currentVersion, latestVersion)
@@ -2125,7 +2138,8 @@ func AdminVersion(c *gin.Context) {
 }
 
 func AdminUpdate(c *gin.Context) {
-	if _, ok := requireAdmin(c); !ok {
+	adminUser, ok := requireAdmin(c)
+	if !ok {
 		return
 	}
 	var req *struct {
@@ -2150,6 +2164,13 @@ func AdminUpdate(c *gin.Context) {
 			c.JSON(http.StatusOK, gin.H{"ok": true, "msg": "当前已经是最新版本", "data": info})
 			return
 		}
+	}
+	// Re-verify admin privilege immediately before launching privileged Docker update helper.
+	accountStore.mu.RLock()
+	stillAdmin := requireAdminLocked(c, adminUser)
+	accountStore.mu.RUnlock()
+	if !stillAdmin {
+		return
 	}
 	dir := sourceDir()
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)

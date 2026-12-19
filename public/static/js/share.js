@@ -30,6 +30,11 @@ function closeConnectionSettingsMenu() {
     el.menu.classList.remove('show');
     el.menu.setAttribute('aria-hidden', 'true');
     if (el.button) el.button.setAttribute('aria-expanded', 'false');
+    var topbar = document.querySelector('.term-topbar');
+    var warpMenu = document.getElementById('warpEgressMenu');
+    if (topbar && (!warpMenu || !warpMenu.classList.contains('open'))) {
+        topbar.classList.remove('topbar-menu-open');
+    }
 }
 
 function toggleConnectionSettingsMenu() {
@@ -50,6 +55,8 @@ function toggleConnectionSettingsMenu() {
     el.menu.classList.add('show');
     el.menu.setAttribute('aria-hidden', 'false');
     if (el.button) el.button.setAttribute('aria-expanded', 'true');
+    var topbar = document.querySelector('.term-topbar');
+    if (topbar) topbar.classList.add('topbar-menu-open');
 }
 
 document.addEventListener('click', function (event) {
@@ -268,10 +275,19 @@ function readConnectionShareHistoryItems(storageKey) {
     if (!Array.isArray(raw)) raw = [];
     var now = Date.now();
     // 无论当初选了多久，本地记录也一律不超过 24 小时。
-    return raw.filter(function (item) {
+    var active = raw.filter(function (item) {
         return item && typeof item.token === 'string' && item.expiresAt > now &&
             (now - (item.createdAt || 0)) < CONNECTION_SHARE_MAX_TTL;
     });
+    if (active.length !== raw.length) {
+        try { safeStorageSet(storageKey, JSON.stringify(active.slice(0, 50))); } catch (e) { }
+    }
+    return active;
+}
+
+function clearConnectionShareHistoryForScope(scope) {
+    if (!scope) return;
+    try { safeStorageRemove(connectionShareHistoryStorageKey(scope)); } catch (e) { }
 }
 
 function readConnectionShareHistory(scope) {
@@ -619,15 +635,11 @@ function connectionShareApplyPayload(payload) {
         });
         return true;
     }
-    // SSH 走 app.js 既有的 #ssh= 自动登录链路：写回 hash 再交给 tryAutoLogin，
-    // 表单填充、认证方式切换、自动连接全部沿用原逻辑，不另起一套。
-    if (typeof tryAutoLogin !== 'function') return false;
-    // 用 replaceState 而不是 location.hash=，后者会往浏览器历史里塞一条
-    // 带明文凭据的记录。tryAutoLogin 成功后会再 replaceState 成 '/'。
-    history.replaceState(null, '', '/#ssh=' + shareTextToBase64Url(JSON.stringify(payload.data)));
-    if (typeof urlAutoLoginHandled !== 'undefined') urlAutoLoginHandled = false;
-    tryAutoLogin();
-    return true;
+    // SSH 走内存直连通道，绝不将解密后的明文凭据写回 location.hash / history 或登录表单。
+    if (typeof connectSshFromPayload === 'function') {
+        return connectSshFromPayload(payload.data);
+    }
+    return false;
 }
 
 function connectionShareTokenFromPath(pathname) {

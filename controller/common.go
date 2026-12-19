@@ -49,31 +49,36 @@ type sshInfoRequest struct {
 }
 
 func websocketOriginAllowed(r *http.Request) bool {
+	origin := strings.TrimSpace(r.Header.Get("Origin"))
+	if origin != "" {
+		u, ok := parseHTTPOrigin(origin)
+		if !ok {
+			log.Printf("[SECURITY][ws_origin_blocked] path=%s remote=%s origin=%q reason=invalid_origin", r.URL.Path, r.RemoteAddr, origin)
+			return false
+		}
+		if configuredOriginAllowed(u) {
+			return true
+		}
+		switch strings.ToLower(strings.TrimSpace(r.Header.Get("Sec-Fetch-Site"))) {
+		case "cross-site", "same-site":
+			log.Printf("[SECURITY][ws_origin_blocked] path=%s remote=%s reason=sec_fetch_site:%s", r.URL.Path, r.RemoteAddr, r.Header.Get("Sec-Fetch-Site"))
+			return false
+		}
+		if strings.EqualFold(u.Host, r.Host) && strings.EqualFold(u.Scheme, requestExternalScheme(r)) {
+			return true
+		}
+		log.Printf("[SECURITY][ws_origin_blocked] path=%s remote=%s origin=%q host=%q reason=origin_mismatch", r.URL.Path, r.RemoteAddr, origin, r.Host)
+		return false
+	}
 	switch strings.ToLower(strings.TrimSpace(r.Header.Get("Sec-Fetch-Site"))) {
 	case "cross-site", "same-site":
 		log.Printf("[SECURITY][ws_origin_blocked] path=%s remote=%s reason=sec_fetch_site:%s", r.URL.Path, r.RemoteAddr, r.Header.Get("Sec-Fetch-Site"))
 		return false
 	}
-	origin := strings.TrimSpace(r.Header.Get("Origin"))
-	if origin == "" {
-		if strings.EqualFold(strings.TrimSpace(os.Getenv("WEBSSH_ALLOW_EMPTY_WS_ORIGIN")), "true") {
-			return true
-		}
-		log.Printf("[SECURITY][ws_origin_blocked] path=%s remote=%s reason=missing_origin", r.URL.Path, r.RemoteAddr)
-		return false
-	}
-	u, ok := parseHTTPOrigin(origin)
-	if !ok {
-		log.Printf("[SECURITY][ws_origin_blocked] path=%s remote=%s origin=%q reason=invalid_origin", r.URL.Path, r.RemoteAddr, origin)
-		return false
-	}
-	if strings.EqualFold(u.Host, r.Host) && strings.EqualFold(u.Scheme, requestExternalScheme(r)) {
+	if strings.EqualFold(strings.TrimSpace(os.Getenv("WEBSSH_ALLOW_EMPTY_WS_ORIGIN")), "true") {
 		return true
 	}
-	if configuredOriginAllowed(u) {
-		return true
-	}
-	log.Printf("[SECURITY][ws_origin_blocked] path=%s remote=%s origin=%q host=%q reason=origin_mismatch", r.URL.Path, r.RemoteAddr, origin, r.Host)
+	log.Printf("[SECURITY][ws_origin_blocked] path=%s remote=%s reason=missing_origin", r.URL.Path, r.RemoteAddr)
 	return false
 }
 
@@ -208,6 +213,11 @@ func requestTrustScope(c *gin.Context) (string, error) {
 
 func EnsureTrustScopeCookie() gin.HandlerFunc {
 	return func(c *gin.Context) {
+		reqPath := c.Request.URL.Path
+		if reqPath == "/healthz" || strings.HasPrefix(reqPath, "/static/") {
+			c.Next()
+			return
+		}
 		if value, err := c.Cookie(trustScopeCookieName); err == nil {
 			if normalized, normalizeErr := core.NormalizeTrustScope(value); normalizeErr == nil {
 				c.Set(trustScopeContextKey, normalized)

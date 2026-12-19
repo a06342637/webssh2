@@ -19,6 +19,7 @@ var rdpDefaultSettings = {
     scaleMode: 'fit',
     hiDpi: false,
     clipboard: true,
+    autoSyncClipboard: false,
     unicodeKeyboard: true,
     grabKeys: true,
     openInNewWindow: false,
@@ -200,6 +201,8 @@ function openRdpSettings() {
     document.getElementById('rdpHiDpi').checked = !!s.hiDpi;
     document.getElementById('rdpAutoHideToolbar').checked = !!s.autoHideToolbar;
     document.getElementById('rdpClipboard').checked = !!s.clipboard;
+    var autoSyncEl = document.getElementById('rdpAutoSyncClipboard');
+    if (autoSyncEl) autoSyncEl.checked = s.autoSyncClipboard === true;
     document.getElementById('rdpClipboardModifier').value = s.clipboardModifier || 'auto';
     document.getElementById('rdpUnicodeKeyboard').checked = !!s.unicodeKeyboard;
     document.getElementById('rdpGrabKeys').checked = !!s.grabKeys;
@@ -257,6 +260,7 @@ function saveRdpSettings() {
         hiDpi: document.getElementById('rdpHiDpi').checked,
         autoHideToolbar: document.getElementById('rdpAutoHideToolbar').checked,
         clipboard: document.getElementById('rdpClipboard').checked,
+        autoSyncClipboard: !!(document.getElementById('rdpAutoSyncClipboard') && document.getElementById('rdpAutoSyncClipboard').checked),
         clipboardModifier: document.getElementById('rdpClipboardModifier').value || 'auto',
         unicodeKeyboard: document.getElementById('rdpUnicodeKeyboard').checked,
         grabKeys: document.getElementById('rdpGrabKeys').checked,
@@ -271,7 +275,7 @@ function saveRdpSettings() {
     var relay = {
         kind: document.getElementById('rdpRelayKind').value,
         host: document.getElementById('rdpRelayHost').value.trim(),
-        port: parseInt(document.getElementById('rdpRelayPort').value, 10) || 1080,
+        port: parseInt(document.getElementById('rdpRelayPort').value, 10) || (document.getElementById('rdpRelayKind').value === 'ssh' ? 22 : 1080),
         username: document.getElementById('rdpRelayUser').value.trim(),
         // 中转凭据只在用户明确勾选后才落盘，且始终只存在本地。
         password: document.getElementById('rdpRelayPass').value,
@@ -354,7 +358,7 @@ function closeRdpBar() {
 
 function handleRdpBarPointer(event) {
     if (!document.body.classList.contains('active-rdp')) return;
-    if (rdpBarPinned()) return;
+    if (document.body.classList.contains('rdp-bar-pinned')) return;
 
     var isOpen = document.body.classList.contains('rdp-bar-open');
     if (!isOpen) {
@@ -519,13 +523,26 @@ function initRdpHandoffTarget() {
 
     document.body.classList.add('rdp-handoff-pending');
 
-    window.addEventListener('message', function (event) {
+    var handoffDone = false;
+    var onHandoffMessage = function (event) {
+        if (handoffDone) return;
         if (event.origin !== location.origin) return;
         if (!event.data || event.data.type !== RDP_HANDOFF_CONNECT) return;
         if (event.source !== window.opener) return;
+        handoffDone = true;
+        clearTimeout(handoffTimer);
+        window.removeEventListener('message', onHandoffMessage);
         document.body.classList.remove('rdp-handoff-pending');
         startRdpFromHandoff(event.data.payload);
-    });
+    };
+    var handoffTimer = setTimeout(function () {
+        if (handoffDone) return;
+        handoffDone = true;
+        window.removeEventListener('message', onHandoffMessage);
+        document.body.classList.remove('rdp-handoff-pending');
+        if (typeof showToast === 'function') showToast('独立窗口等待连接信息超时，请重新发起连接', 'error');
+    }, 10000);
+    window.addEventListener('message', onHandoffMessage);
 
     try {
         window.opener.postMessage({ type: RDP_HANDOFF_READY }, location.origin);
@@ -534,6 +551,7 @@ function initRdpHandoffTarget() {
 
 function startRdpFromHandoff(payload) {
     if (!payload) return;
+    if (typeof ensureGatewayAccount === 'function' && !ensureGatewayAccount()) return;
     switchProtocol('rdp');
     var session = createRdpSession(payload.hostname, payload.port, payload.username, {
         password: payload.password,
@@ -718,6 +736,8 @@ function connectRdpSession(session, afterStart) {
     if (!session || session._closing || sessions.indexOf(session) < 0) { finish(); return Promise.resolve(null); }
     cancelRdpConnectionAttempt(session);
     var generation = session._connectGeneration;
+    session._connectionState = 'connecting';
+    renderTabs();
     setRdpOverlay(session, '正在加载远程桌面组件…');
 
     return loadRdpWasm().then(function (mod) {
@@ -735,6 +755,8 @@ function connectRdpSession(session, afterStart) {
     }).catch(function (err) {
         finish();
         if (!rdpConnectionIsCurrent(session, generation)) return null;
+        session._connectionState = 'disconnected';
+        renderTabs();
         var message = rdpErrorText(session, err);
         setRdpOverlay(session, message, 'error');
         setStatus('error', '连接失败');
@@ -823,6 +845,7 @@ function startRdpConnection(session, credentialInfo, generation) {
         if (!rdpConnectionIsCurrent(session, generation)) { discardRdpClient(rdpSession); return null; }
         session.rdpSession = rdpSession;
         session._connected = true;
+        session._connectionState = 'connected';
 
         var ds = rdpSession.desktopSize();
         session.canvas.width = ds.width;
@@ -868,6 +891,7 @@ function startRdpConnection(session, credentialInfo, generation) {
 function handleRdpSessionEnd(session, reason, client, generation) {
     if (session.rdpSession !== client || session._connectGeneration !== generation) return;
     session._connected = false;
+    session._connectionState = 'disconnected';
     session.rdpSession = null;
     if (session._inputCleanup) { try { session._inputCleanup(); } catch (error) { } session._inputCleanup = null; }
     if (session._closing) return;
@@ -1106,7 +1130,7 @@ function attachRdpInput(session, mod) {
     // 点回画面时顺手把本地剪贴板同步给远端。点击本身就是用户手势，
     // readText 在这一拍是被允许的，能省掉大部分「先点粘贴按钮」的动作。
     function onFocusSyncClipboard() {
-        if (session.rdpSettings && session.rdpSettings.clipboard === false) return;
+        if (!session.rdpSettings || session.rdpSettings.clipboard === false || session.rdpSettings.autoSyncClipboard !== true) return;
         pushLocalClipboardToRdp(session, { silent: true });
     }
 
@@ -1325,6 +1349,7 @@ function attachRdpClipboard(session, builder, mod, generation) {
 
     builder.forceClipboardUpdateCallback(function () {
         if (!rdpConnectionIsCurrent(session, generation)) return;
+        if (!session.rdpSettings || session.rdpSettings.autoSyncClipboard !== true) return;
         pushLocalClipboardToRdp(session, { silent: true });
     });
 }
@@ -1352,8 +1377,9 @@ function applyRdpResize(session, force) {
         session.rdpSession.resize(size.width, size.height, dpr, null, null);
         // 远端接受与否只能靠回读确认：Win7/2008R2 这类不支持动态分辨率的
         // 系统会静默忽略，画面就会一直和窗口比例对不上。
+        var resizeGen = session._connectGeneration;
         setTimeout(function () {
-            if (!session.rdpSession) return;
+            if (!rdpConnectionIsCurrent(session, resizeGen) || !session.rdpSession) return;
             try {
                 var now = session.rdpSession.desktopSize();
                 var matched = Math.abs(now.width - size.width) <= 2 && Math.abs(now.height - size.height) <= 2;
@@ -1515,6 +1541,14 @@ function reconnectRdpTab() {
 function closeRdpSession(session) {
     session._closing = true;
     session._connected = false;
+    session._connectionState = 'disconnected';
+    session.password = '';
+    if (session.relay) {
+        session.relay.password = '';
+        session.relay.privateKey = '';
+        session.relay.passphrase = '';
+        session.relay = { kind: 'none' };
+    }
     cancelRdpConnectionAttempt(session);
     if (session._resizeTimer) { clearTimeout(session._resizeTimer); session._resizeTimer = null; }
     if (session._inputCleanup) { try { session._inputCleanup(); } catch (e) { } session._inputCleanup = null; }
@@ -1575,6 +1609,11 @@ function connectRdpFromLogin() {
         domain: '',
         relay: relay
     });
+    var pwdEl = document.getElementById('password');
+    if (pwdEl) pwdEl.value = '';
+    if (typeof protocolDrafts !== 'undefined' && protocolDrafts && protocolDrafts.rdp) {
+        protocolDrafts.rdp.password = '';
+    }
     showView('terminalView');
     switchTab(sessions.length - 1);
 

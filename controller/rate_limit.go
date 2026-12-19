@@ -118,16 +118,19 @@ func requestIP(c *gin.Context) string {
 		return peer.String()
 	}
 
-	if rawForwarded := strings.TrimSpace(c.GetHeader("X-Forwarded-For")); rawForwarded != "" {
-		if chain, ok := forwardedIPs(rawForwarded); ok {
-			client := peer
-			for i := len(chain) - 1; i >= 0 && trustedProxyIP(client); i-- {
-				client = chain[i]
+	if forwardedValues := c.Request.Header.Values("X-Forwarded-For"); len(forwardedValues) > 0 {
+		rawForwarded := strings.TrimSpace(strings.Join(forwardedValues, ","))
+		if rawForwarded != "" {
+			if chain, ok := forwardedIPs(rawForwarded); ok {
+				client := peer
+				for i := len(chain) - 1; i >= 0 && trustedProxyIP(client); i-- {
+					client = chain[i]
+				}
+				return client.String()
 			}
-			return client.String()
+			// A malformed chain is not partially trusted.
+			return peer.String()
 		}
-		// A malformed chain is not partially trusted.
-		return peer.String()
 	}
 	if realIP := parseRequestIP(c.GetHeader("X-Real-IP")); realIP != nil {
 		return realIP.String()
@@ -185,6 +188,24 @@ func allowAuthAttempt(c *gin.Context, kind string, limit int, window time.Durati
 			cs.BlockedUntil = now.Add(circuitBlockDuration)
 			cs.Violations = 0
 			log.Printf("[SECURITY][circuit_breaker_tripped] ip=%s kind=%s block_minutes=%d", clientIP, kind, int(circuitBlockDuration/time.Minute))
+		}
+		if _, exists := authRateLimiter.Circuits[clientIP]; !exists && len(authRateLimiter.Circuits) >= maxAuthRateEntries {
+			for ipKey, state := range authRateLimiter.Circuits {
+				if now.After(state.BlockedUntil) && now.Sub(state.WindowStart) >= circuitViolationWin {
+					delete(authRateLimiter.Circuits, ipKey)
+				}
+			}
+			if len(authRateLimiter.Circuits) >= maxAuthRateEntries {
+				oldestIP := ""
+				var oldestTime time.Time
+				for ipKey, state := range authRateLimiter.Circuits {
+					if oldestIP == "" || state.WindowStart.Before(oldestTime) {
+						oldestIP = ipKey
+						oldestTime = state.WindowStart
+					}
+				}
+				delete(authRateLimiter.Circuits, oldestIP)
+			}
 		}
 		authRateLimiter.Circuits[clientIP] = cs
 		c.Header("Retry-After", strconv.Itoa(int(time.Until(entry.Started.Add(window)).Seconds())+1))

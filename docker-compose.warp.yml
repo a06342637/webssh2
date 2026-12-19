@@ -29,7 +29,7 @@ services:
     volumes:
       - webssh_warp_data:/var/lib/cloudflare-warp
     healthcheck:
-      test: ["CMD-SHELL", "curl -fsS --max-time 5 --socks5-hostname 127.0.0.1:1080 https://www.cloudflare.com/cdn-cgi/trace | grep -q 'warp=on'"]
+      test: ["CMD-SHELL", "curl -fsS --max-time 5 --socks5-hostname 127.0.0.1:1080 https://www.cloudflare.com/cdn-cgi/trace | grep -Eq 'warp=(on|plus)'"]
       interval: 30s
       timeout: 10s
       retries: 5

@@ -216,9 +216,9 @@ type netSnapshot struct {
 func SysInfoNetWs(c *gin.Context) *ResponseBody {
 	responseBody := ResponseBody{Msg: "success"}
 	defer TimeCost(time.Now(), &responseBody)
-	release, ok := acquireSSHSlot(c)
+	release, ok := acquireSysInfoNetSlot(c)
 	if !ok {
-		responseBody.Msg = "SSH 连接任务过多，请稍后重试"
+		responseBody.Msg = "网络监控连接过多，请稍后重试"
 		return &responseBody
 	}
 	defer release()

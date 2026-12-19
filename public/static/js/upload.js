@@ -267,7 +267,10 @@ async function pauseSftpUploadsForRename(session, path, directory) {
         if (active) cancelSftpUploadById(upload.id);
         return { upload: upload, resume: active };
     });
-    while (affected.some(function (item) { return !!item.upload.xhr; })) await new Promise(function (resolve) { setTimeout(resolve, 10); });
+    var waitDeadline = Date.now() + 8000;
+    while (affected.some(function (item) { return !!(item.upload.xhr && item.upload.xhr.resumable); }) && Date.now() < waitDeadline) {
+        await new Promise(function (resolve) { setTimeout(resolve, 10); });
+    }
     return affected;
 }
 

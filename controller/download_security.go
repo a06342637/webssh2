@@ -85,29 +85,13 @@ func newRemoteDownloadClient() *http.Client {
 				if selfErr != nil {
 					return nil, selfErr
 				}
-				var lastErr error
-				for _, ip := range ips {
-					conn, dialErr := dialer.DialContext(ctx, network, net.JoinHostPort(ip.String(), port))
-					if dialErr == nil {
-						return conn, nil
-					}
-					lastErr = dialErr
-				}
-				return nil, lastErr
+				return core.DialValidatedIPsViaOutboundProxy(ctx, dialer, network, ips, port)
 			}
 			addresses, err := resolvePublicIPs(ctx, host)
 			if err != nil {
 				return nil, err
 			}
-			var lastErr error
-			for _, ip := range addresses {
-				conn, dialErr := dialer.DialContext(ctx, network, net.JoinHostPort(ip.String(), port))
-				if dialErr == nil {
-					return conn, nil
-				}
-				lastErr = dialErr
-			}
-			return nil, lastErr
+			return core.DialValidatedIPsViaOutboundProxy(ctx, dialer, network, addresses, port)
 		},
 	}
 	client := &http.Client{Transport: transport, Timeout: 30 * time.Minute}

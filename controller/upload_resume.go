@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"net/http"
 	"os"
 	"path"
 	"strings"
@@ -49,7 +48,8 @@ func ResumeUpload(c *gin.Context) *ResponseBody {
 		return response
 	}
 	defer release()
-	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, uploadChunkBytes+(1<<20))
+	clearReadDeadline := wrapUploadIdleReadDeadline(c, uploadChunkBytes+(1<<20))
+	defer clearReadDeadline()
 	reader, err := c.Request.MultipartReader()
 	if err != nil {
 		response.Msg = "invalid multipart upload"

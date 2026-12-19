@@ -118,7 +118,7 @@ REMOTE_REF="refs/remotes/origin/$BRANCH"
 # 启用页面更新或 CF WARP 出口的部署需要保留相应的 Compose 叠加文件，
 # 避免更新后意外丢失页面更新或 WARP 出口隐匿能力。
 COMPOSE_FILES="docker-compose.yml"
-if [ -f docker-compose.update.yml ] && [ -f .env ] && grep -Eqi '^WEBSSH_ENABLE_SELF_UPDATE=(true|1|yes)[[:space:]]*$' .env; then
+if [ -f docker-compose.update.yml ] && [ -f .env ] && grep -Eqi '^WEBSSH_ENABLE_SELF_UPDATE=['"'"'"]?(true|1|yes)['"'"'"]?[[:space:]]*$' .env; then
     COMPOSE_FILES="${COMPOSE_FILES}:docker-compose.update.yml"
 fi
 if [ -f docker-compose.warp.yml ] && [ -f .env ] && {
@@ -221,6 +221,10 @@ wait_for_webssh() {
 rollback_service() {
     reason=$1
     log "ERROR: $reason"
+    if [ -n "${OLD_COMMIT:-}" ]; then
+        log "restoring git working tree to $OLD_COMMIT"
+        git reset --hard "$OLD_COMMIT" >/dev/null 2>&1 || true
+    fi
     if [ -z "$OLD_IMAGE_ID" ] || [ -z "$OLD_IMAGE_NAME" ]; then
         log "no previous container image is available for automatic rollback"
         return 1
@@ -267,6 +271,10 @@ log "source is now $(git rev-parse --short HEAD), expected version ${EXPECTED_VE
 # 先完成镜像构建，旧容器在漫长编译期间继续提供服务。
 log "building new image; this can take several minutes on a small server"
 if ! docker compose build webssh; then
+    if [ -n "${OLD_COMMIT:-}" ]; then
+        log "restoring git working tree to $OLD_COMMIT after build failure"
+        git reset --hard "$OLD_COMMIT" >/dev/null 2>&1 || true
+    fi
     remove_rollback_tag
     fail "image build failed; the old container is still running (backup: $BACKUP_DIR)"
 fi

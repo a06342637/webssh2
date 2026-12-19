@@ -70,7 +70,7 @@ command -v docker >/dev/null 2>&1 || { echo "ERROR: 未安装 docker" >&2; exit 
 docker compose version >/dev/null 2>&1 || { echo "ERROR: Docker Compose v2 不可用" >&2; exit 1; }
 
 escape_dotenv_value() {
-    printf '%s' "$1" | sed "s/'/\\\\'/g"
+    printf '%s' "$1" | tr -d '\r\n' | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' -e 's/\$/\\$/g'
 }
 
 read_env_val() {
@@ -163,10 +163,10 @@ update_env_egress() {
         fi
         printf 'COMPOSE_FILE=%s\n' "$new_compose"
         printf 'WEBSSH_EGRESS_MODE=%s\n' "$new_mode"
-        printf "WEBSSH_OUTBOUND_PROXY='%s'\n" "$(escape_dotenv_value "$new_proxy")"
+        printf 'WEBSSH_OUTBOUND_PROXY="%s"\n' "$(escape_dotenv_value "$new_proxy")"
         printf 'WEBSSH_REQUIRE_OUTBOUND_PROXY=%s\n' "$new_require"
         if [ -n "$new_self_hosts" ]; then
-            printf "WEBSSH_SELF_HOSTS='%s'\n" "$(escape_dotenv_value "$new_self_hosts")"
+            printf 'WEBSSH_SELF_HOSTS="%s"\n' "$(escape_dotenv_value "$new_self_hosts")"
         fi
     } > "$env_tmp"
     chmod 600 "$env_tmp"
@@ -282,6 +282,10 @@ case "$(printf '%s' "$ACTION" | tr '[:upper:]' '[:lower:]')" in
     proxy)
         if [ -z "$PROXY_URL" ]; then
             echo "ERROR: 请提供代理地址，例如：webssh-egress proxy socks5://relay-host:1080" >&2
+            exit 1
+        fi
+        if ! printf '%s' "$PROXY_URL" | grep -Eq '^(socks5h?|https?)://[^[:space:]"'\''\\]+$'; then
+            echo "ERROR: 代理地址格式无效（仅支持 socks5://、socks5h://、http://、https://，且不能包含空白或引号）" >&2
             exit 1
         fi
         self_hosts=$(merge_self_hosts)

@@ -123,7 +123,7 @@ func dialHTTPConnectProxy(ctx context.Context, base *net.Dialer, cfg outboundPro
 		return nil, fmt.Errorf("%w: failed to reach HTTP proxy %s: %v", ErrOutboundProxyUnavailable, cfg.addr, err)
 	}
 	conn := rawConn
-	closeOnCancel := context.AfterFunc(ctx, func() { _ = conn.Close() })
+	closeOnCancel := context.AfterFunc(ctx, func() { _ = rawConn.Close() })
 	handshakeCompleted := false
 	defer func() {
 		closeOnCancel()
@@ -268,19 +268,55 @@ func DialOutboundContext(ctx context.Context, base *net.Dialer, network, address
 	}
 
 	ordered := interleaveIPFamilies(ips)
+	return dialOrderedViaOutboundProxy(ctx, base, cfg, network, ordered, port)
+}
+
+func dialOrderedViaOutboundProxy(ctx context.Context, base *net.Dialer, cfg outboundProxyConfig, network string, ordered []net.IP, port string) (net.Conn, error) {
 	var lastErr error
-	for _, ip := range ordered {
+	for i, ip := range ordered {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
 		target := net.JoinHostPort(ip.String(), port)
-		conn, dialErr := dialSingleViaOutboundProxy(ctx, base, cfg, network, target)
+		attemptCtx := ctx
+		var cancelAttempt context.CancelFunc
+		// When multiple address families are available, cap non-final attempts
+		// so a blackholed IPv6 route through a proxy cannot consume the entire
+		// connection budget before trying IPv4.
+		if len(ordered) > 1 && i < len(ordered)-1 {
+			attemptCtx, cancelAttempt = context.WithTimeout(ctx, 5*time.Second)
+		}
+		conn, dialErr := dialSingleViaOutboundProxy(attemptCtx, base, cfg, network, target)
+		if cancelAttempt != nil {
+			cancelAttempt()
+		}
 		if dialErr == nil {
 			return conn, nil
 		}
 		lastErr = dialErr
 	}
 	return nil, lastErr
+}
+
+// DialValidatedIPsViaOutboundProxy dials an already-validated set of pinned
+// destination IPs while strictly honoring WEBSSH_OUTBOUND_PROXY and
+// WEBSSH_REQUIRE_OUTBOUND_PROXY (never falling back to direct dial when an
+// outbound proxy is configured or required).
+func DialValidatedIPsViaOutboundProxy(ctx context.Context, base *net.Dialer, network string, ips []net.IP, port string) (net.Conn, error) {
+	if base == nil {
+		base = &net.Dialer{Timeout: sshConnectTimeout, KeepAlive: 30 * time.Second}
+	}
+	cfg, cfgErr := parseOutboundProxyConfig()
+	if cfgErr != nil {
+		return nil, fmt.Errorf("%w: %v", ErrOutboundProxyUnavailable, cfgErr)
+	}
+	if !cfg.enabled {
+		if requireOutboundProxy() {
+			return nil, fmt.Errorf("%w: WEBSSH_REQUIRE_OUTBOUND_PROXY is enabled but WEBSSH_OUTBOUND_PROXY is empty", ErrOutboundProxyRequired)
+		}
+		return dialPinnedIPsContext(ctx, base, network, ips, port)
+	}
+	return dialOrderedViaOutboundProxy(ctx, base, cfg, network, interleaveIPFamilies(ips), port)
 }
 
 // outboundContextDialer adapts DialOutboundContext to proxy.ContextDialer so

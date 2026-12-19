@@ -44,10 +44,17 @@ func (sclient *SSHClient) CreateSftpContext(ctx context.Context) (err error) {
 }
 
 func (sclient *SSHClient) Mkdirs(path string) error {
-	if _, err := sclient.Sftp.Stat(path); os.IsNotExist(err) {
+	info, err := sclient.Sftp.Stat(path)
+	if err == nil {
+		if !info.IsDir() {
+			return fmt.Errorf("remote path already exists and is not a directory: %s", path)
+		}
+		return nil
+	}
+	if os.IsNotExist(err) {
 		return sclient.Sftp.MkdirAll(path)
 	}
-	return nil
+	return err
 }
 
 func (sclient *SSHClient) Download(srcPath string) (*sftp.File, error) {

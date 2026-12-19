@@ -86,6 +86,19 @@ func egressRequestFromContext(ctx context.Context) (egressRequestInfo, bool) {
 	return info, ok
 }
 
+// CopyEgressRequestContext preserves request host and local address metadata
+// when detaching long-running background jobs (such as directory archiving)
+// from an HTTP request's cancellation lifecycle.
+func CopyEgressRequestContext(dst, src context.Context) context.Context {
+	if dst == nil {
+		dst = context.Background()
+	}
+	if info, ok := egressRequestFromContext(src); ok {
+		return context.WithValue(dst, egressRequestContextKey{}, info)
+	}
+	return dst
+}
+
 func extractNetAddrIP(addr net.Addr) net.IP {
 	if addr == nil {
 		return nil

@@ -2386,9 +2386,9 @@ test('sharing reuses the existing #ssh= direct-login format and strips trustScop
     assert.match(shareSource, /function buildConnectionSharePayload\(session\)/);
     // trustScope 是本机的主机密钥信任域，跟着链接外传等于把信任决定强加给接收方。
     assert.match(shareSource, /delete decoded\.trustScope/);
-    // SSH 侧必须走 app.js 既有的自动登录链路，而不是另造一套解析。
-    assert.match(shareSource, /tryAutoLogin\(\)/);
-    assert.match(appSource, /function parseUrlLoginFragment\(hash\)/);
+    // SSH 侧通过 app.js 内存直连函数 connectSshFromPayload 发起连接，不将解密凭据写回 URL/DOM。
+    assert.match(shareSource, /connectSshFromPayload\(payload\.data\)/);
+    assert.match(appSource, /function connectSshFromPayload\(raw\)/);
 });
 
 test('plaintext sharing is gone: every link is revocable and expires', () => {
@@ -2517,16 +2517,17 @@ test('the private-share short link is not mistaken for a legacy credential path'
     assert.equal(threePart.user, 'admin');
 });
 
-test('share links never route credentials through a new history entry', () => {
-    // location.hash = 会往浏览器历史里塞一条带明文凭据的记录；必须用 replaceState。
+test('share links never route credentials through URL hash or history entries', () => {
+    // 解密后的 SSH 凭据应直接经内存 connectSshFromPayload 发起连接，
+    // 绝不写入 location.hash 或 history.replaceState('/#ssh=...')。
     const start = shareSource.indexOf('function connectionShareApplyPayload');
     const end = shareSource.indexOf('function connectionShareTokenFromPath');
     assert.ok(start > 0 && end > start);
-    // 只看真实代码：注释里提到 location.hash 是在解释为什么不用它。
     const apply = shareSource.slice(start, end)
         .split('\n').filter((line) => !line.trim().startsWith('//')).join('\n');
-    assert.match(apply, /history\.replaceState\(null, '', '\/#ssh='/);
+    assert.match(apply, /connectSshFromPayload\(payload\.data\)/);
     assert.equal(/location\.hash\s*=[^=]/.test(apply), false);
+    assert.equal(/replaceState[^\n]*#ssh=/.test(apply), false);
 });
 
 // ==================== RDP 剪贴板快捷键与修饰键 ====================
@@ -3659,4 +3660,57 @@ test('three-platform UI tokens, syntax integrity, mobile toolbar, and popover mu
     assert.match(shareSource, /function openConnectionShareModal[\s\S]*closeWarpEgressMenu/);
     assert.match(appSource, /function toggleScriptDrawer[\s\S]*closeWarpEgressMenu/);
     assert.match(appSource, /function toggleSftp[\s\S]*closeWarpEgressMenu/);
+});
+
+test('v0.7.9 visual, security, and functional hardening invariants', () => {
+    // 1. SSH/RDP protocol tab uses pixel-snapped 1px solid border (no inset box-shadow zoom seam)
+    const protoTail = styleSource.slice(styleSource.lastIndexOf('.proto-tab.active'));
+    assert.match(protoTail, /border-color:\s*rgba\(2,\s*132,\s*199/);
+    assert.match(styleSource, /\.proto-tab\s*\{\s*border:\s*1px solid transparent;\s*background-clip:\s*padding-box;/);
+
+    // 2. Admin & mobile Server Info modals stack above topbar (z-index > 900)
+    assert.match(styleSource, /\.account-admin-overlay\{z-index:1120\}/);
+    assert.match(styleSource, /\.account-edit-overlay\{z-index:1220\}/);
+    assert.match(styleSource, /\.server-info-overlay\s*\{\s*z-index:\s*1050;/);
+
+    // 3. RDP overlay text stays readable in light mode; auto-light theme styles tabs & cmd-input
+    assert.match(styleSource, /\.rdp-overlay-text\s*\{\s*color:\s*#e8e8f0;/);
+    assert.match(styleSource, /@media \(prefers-color-scheme: light\)[\s\S]*html:not\(\[data-theme\]\) \.ssh-tab/);
+    assert.match(styleSource, /\.toast\.warn,\s*\.toast\.warning/);
+
+    // 4. Terminal background presets are not silently treated as default colors
+    const bgDefaultFn = extractFunction('isDefaultTermBg');
+    assert.equal(bgDefaultFn.includes('#282a36'), false);
+    assert.equal(bgDefaultFn.includes('#002b36'), false);
+
+    // 5. Paste guard checks untrimmed text (catching trailing newline) and delivers via pasteTextToSshSession
+    assert.match(appSource, /var hasNewline = \/\[\\r\\n\]\/\.test\(text\)/);
+    assert.match(appSource, /openPasteGuardModal\(text, function \(confirmedText\)[\s\S]*pasteTextToSshSession\(targetSession, confirmedText\)/);
+
+    // 6. SFTP keyboard nav never hijacks editable controls, remote editor, or modals
+    const sftpKbFn = extractFunction('handleSftpKeyboardNav');
+    assert.match(sftpKbFn, /tag === 'INPUT' \|\| tag === 'TEXTAREA' \|\| tag === 'SELECT'/);
+    assert.match(sftpKbFn, /\.remote-editor-window/);
+
+    // 7. Capture Ctrl+W / Ctrl+R stops propagation so xterm does not double-send control bytes
+    assert.match(appSource, /if \(key === 'w'\) \{\s*event\.preventDefault\(\);\s*event\.stopPropagation\(\);/);
+    assert.match(appSource, /else if \(key === 'r'\) \{\s*event\.preventDefault\(\);\s*event\.stopPropagation\(\);/);
+
+    // 8. Stale ws.onclose returns before mutating replacement session's banner filter or write queue
+    assert.match(appSource, /ws\.onclose = function \(\) \{\s*if \(transportTimer\)[^\n]*\n\s*if \(!isCurrentConnection\(\) \|\| session\.ws !== ws\) return;/);
+
+    // 9. RDP auto-clipboard sync on focus is opt-in (default false) and credentials wiped on close
+    assert.match(rdpSource, /autoSyncClipboard:\s*false/);
+    assert.match(rdpSource, /session\.password = '';[\s\S]*session\.relay\.privateKey = '';/);
+
+    // 10. Docker & WARP hardening: empty default trusted proxies, warp=(on|plus) healthcheck, safe remote download proxy routing
+    assert.match(composeSource, /WEBSSH_TRUSTED_PROXIES=\$\{WEBSSH_TRUSTED_PROXIES:-\}/);
+    const warpCompose = fs.readFileSync(path.join(__dirname, '..', 'docker-compose.warp.yml'), 'utf8');
+    assert.match(warpCompose, /grep -Eq 'warp=\(on\|plus\)'/);
+    const dlSecSource = fs.readFileSync(path.join(__dirname, '..', 'controller', 'download_security.go'), 'utf8');
+    assert.match(dlSecSource, /core\.DialValidatedIPsViaOutboundProxy/);
+    const warpGoSource = fs.readFileSync(path.join(__dirname, '..', 'controller', 'warp.go'), 'utf8');
+    assert.match(warpGoSource, /func isWarpActive\(state string\) bool/);
+    const previewGoSource = fs.readFileSync(path.join(__dirname, '..', 'controller', 'preview_stream.go'), 'utf8');
+    assert.match(previewGoSource, /grantClient := cloneSFTPClientConfig\(client\)/);
 });

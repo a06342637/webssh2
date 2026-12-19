@@ -110,17 +110,8 @@ func hostKeyCallbackForScope(scope, action, confirmedFingerprint string) (ssh.Ho
 			return nil, err
 		}
 		trustDir := filepath.Join(dataDir, "known_hosts.d")
-		if err := os.MkdirAll(trustDir, 0700); err != nil {
-			return nil, fmt.Errorf("create scoped SSH trust directory: %w", err)
-		}
-		if err := os.Chmod(trustDir, 0700); err != nil {
-			return nil, fmt.Errorf("secure scoped SSH trust directory: %w", err)
-		}
 		digest := sha256.Sum256([]byte(normalizedScope))
 		knownHostsPath = filepath.Join(trustDir, hex.EncodeToString(digest[:])+".known_hosts")
-	}
-	if err := ensureKnownHostsFile(knownHostsPath, true); err != nil {
-		return nil, err
 	}
 	action = strings.ToLower(strings.TrimSpace(action))
 	confirmedFingerprint = strings.TrimSpace(confirmedFingerprint)
@@ -128,41 +119,54 @@ func hostKeyCallbackForScope(scope, action, confirmedFingerprint string) (ssh.Ho
 		knownHostsMu.Lock()
 		defer knownHostsMu.Unlock()
 
-		checker, err := knownhosts.New(knownHostsPath)
-		if err != nil {
-			return fmt.Errorf("load SSH known_hosts: %w", err)
-		}
-		err = checker(hostname, remote, key)
-		if err == nil {
-			return nil
-		}
-		keyErr, ok := err.(*knownhosts.KeyError)
-		if !ok {
-			return fmt.Errorf("SSH host key verification failed for %s: %w", hostname, err)
-		}
-		if len(keyErr.Want) != 0 {
-			mismatch := newHostKeyMismatchError(hostname, key, keyErr.Want)
-			switch action {
-			case "":
-				log.Printf("[SECURITY][hostkey_mismatch] host=%s presented=%s %s", hostname, mismatch.Presented.Algorithm, mismatch.Presented.Fingerprint)
-				return mismatch
-			case hostKeyActionTrustOnce, hostKeyActionReplace:
-				if confirmedFingerprint != mismatch.Presented.Fingerprint {
-					mismatch.Reason = "the presented fingerprint changed or was not confirmed"
-					log.Printf("[SECURITY][hostkey_mismatch] host=%s presented=%s %s reason=fingerprint_unconfirmed", hostname, mismatch.Presented.Algorithm, mismatch.Presented.Fingerprint)
+		// Lazily check existing known_hosts without creating empty files for
+		// connections that never complete an SSH handshake.
+		if _, statErr := os.Stat(knownHostsPath); statErr == nil {
+			checker, err := knownhosts.New(knownHostsPath)
+			if err != nil {
+				return fmt.Errorf("load SSH known_hosts: %w", err)
+			}
+			err = checker(hostname, remote, key)
+			if err == nil {
+				return nil
+			}
+			keyErr, ok := err.(*knownhosts.KeyError)
+			if !ok {
+				return fmt.Errorf("SSH host key verification failed for %s: %w", hostname, err)
+			}
+			if len(keyErr.Want) != 0 {
+				mismatch := newHostKeyMismatchError(hostname, key, keyErr.Want)
+				switch action {
+				case "":
+					log.Printf("[SECURITY][hostkey_mismatch] host=%s presented=%s %s", hostname, mismatch.Presented.Algorithm, mismatch.Presented.Fingerprint)
+					return mismatch
+				case hostKeyActionTrustOnce, hostKeyActionReplace:
+					if confirmedFingerprint != mismatch.Presented.Fingerprint {
+						mismatch.Reason = "the presented fingerprint changed or was not confirmed"
+						log.Printf("[SECURITY][hostkey_mismatch] host=%s presented=%s %s reason=fingerprint_unconfirmed", hostname, mismatch.Presented.Algorithm, mismatch.Presented.Fingerprint)
+						return mismatch
+					}
+					if action == hostKeyActionReplace {
+						if err := replaceKnownHostKey(knownHostsPath, hostname, key); err != nil {
+							return fmt.Errorf("replace SSH host key for %s: %w", hostname, err)
+						}
+					}
+					log.Printf("[SECURITY][hostkey_override] host=%s action=%s fingerprint=%s", hostname, action, mismatch.Presented.Fingerprint)
+					return nil
+				default:
+					mismatch.Reason = "invalid host key confirmation action"
 					return mismatch
 				}
-				if action == hostKeyActionReplace {
-					if err := replaceKnownHostKey(knownHostsPath, hostname, key); err != nil {
-						return fmt.Errorf("replace SSH host key for %s: %w", hostname, err)
-					}
-				}
-				log.Printf("[SECURITY][hostkey_override] host=%s action=%s fingerprint=%s", hostname, action, mismatch.Presented.Fingerprint)
-				return nil
-			default:
-				mismatch.Reason = "invalid host key confirmation action"
-				return mismatch
 			}
+		} else if !os.IsNotExist(statErr) {
+			return fmt.Errorf("stat SSH known_hosts: %w", statErr)
+		}
+		if err := os.MkdirAll(filepath.Dir(knownHostsPath), 0700); err != nil {
+			return fmt.Errorf("create SSH trust directory: %w", err)
+		}
+		_ = os.Chmod(filepath.Dir(knownHostsPath), 0700)
+		if err := ensureKnownHostsFile(knownHostsPath, true); err != nil {
+			return err
 		}
 		line := knownhosts.Line([]string{knownhosts.Normalize(hostname)}, key)
 		file, openErr := os.OpenFile(knownHostsPath, os.O_WRONLY|os.O_APPEND, 0600)

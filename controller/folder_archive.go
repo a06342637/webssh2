@@ -77,10 +77,11 @@ type folderArchiveJob struct {
 	updatedAt        time.Time
 	lastHeartbeat    time.Time
 
-	ctx          context.Context
-	cancel       context.CancelFunc
-	client       *core.SSHClient
-	release      func()
+	ctx           context.Context
+	cancel        context.CancelFunc
+	client        *core.SSHClient
+	cleanupConfig *core.SSHClient
+	release       func()
 	stopIOCancel func()
 	workDone     chan struct{}
 	cleanupOnce  sync.Once
@@ -407,19 +408,28 @@ func dialFolderArchiveCleanupClient(ctx context.Context, configuration core.SSHC
 }
 
 func cleanupRemoteFolderArchive(ctx context.Context, client *core.SSHClient, archivePath string) error {
+	return cleanupRemoteFolderArchiveWithConfig(ctx, client, nil, archivePath)
+}
+
+func cleanupRemoteFolderArchiveWithConfig(ctx context.Context, client *core.SSHClient, reconnectConfig *core.SSHClient, archivePath string) error {
 	archivePath = pathpkg.Clean(archivePath)
 	if !isRemoteFolderArchiveName(pathpkg.Base(archivePath)) {
 		return fmt.Errorf("invalid temporary archive path")
 	}
-	if client == nil {
+	if client == nil && reconnectConfig == nil {
 		return fmt.Errorf("missing archive SSH client")
 	}
-	configuration := cloneSFTPClientConfig(*client)
+	var configuration core.SSHClient
+	if reconnectConfig != nil {
+		configuration = cloneSFTPClientConfig(*reconnectConfig)
+	} else {
+		configuration = cloneSFTPClientConfig(*client)
+	}
 	defer scrubSFTPSessionCredentials(&configuration)
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if client.Sftp != nil {
+	if client != nil && client.Sftp != nil {
 		stopCancellation := closeSSHOnContextDone(ctx, client)
 		err := removeRemoteFolderArchive(client.Sftp, archivePath)
 		stopCancellation()
@@ -456,11 +466,13 @@ func (job *folderArchiveJob) cleanupResources() {
 	job.cleanupOnce.Do(func() {
 		job.mu.Lock()
 		client := job.client
+		cleanupConfig := job.cleanupConfig
 		archivePath := job.archivePath
 		release := job.release
 		cancel := job.cancel
 		stopIOCancel := job.stopIOCancel
 		job.client = nil
+		job.cleanupConfig = nil
 		job.release = nil
 		job.cancel = nil
 		job.stopIOCancel = nil
@@ -480,18 +492,23 @@ func (job *folderArchiveJob) cleanupResources() {
 		if cancel != nil {
 			cancel()
 		}
-		if client != nil {
+		if client != nil || cleanupConfig != nil {
 			if archivePath != "" {
-				cleanupCtx, stopCleanup := context.WithTimeout(context.Background(), folderArchiveCleanupTimeout)
-				if err := cleanupRemoteFolderArchive(cleanupCtx, client, archivePath); err != nil {
+				cleanupCtx, stopCleanup := context.WithTimeout(core.CopyEgressRequestContext(context.Background(), job.ctx), folderArchiveCleanupTimeout)
+				if err := cleanupRemoteFolderArchiveWithConfig(cleanupCtx, client, cleanupConfig, archivePath); err != nil {
 					log.Printf("could not remove prepared folder archive %q: %v", archivePath, err)
 				} else {
 					job.clearArchivePath(archivePath)
 				}
 				stopCleanup()
 			}
-			client.Close()
-			scrubSFTPSessionCredentials(client)
+			if client != nil {
+				client.Close()
+				scrubSFTPSessionCredentials(client)
+			}
+			if cleanupConfig != nil {
+				scrubSFTPSessionCredentials(cleanupConfig)
+			}
 		}
 		if release != nil {
 			release()
@@ -791,10 +808,16 @@ func runFolderArchiveJob(job *folderArchiveJob) {
 		finishFolderArchiveWorker(job, err)
 		return
 	}
-	if err := job.ctx.Err(); err != nil {
-		finishFolderArchiveWorker(job, err)
+	// Install deterministic transport cancellation only AFTER the dial finishes
+	// to avoid racing client.Close() (and exhausting closeOnce) against setup.
+	job.mu.Lock()
+	if job.ctx.Err() != nil {
+		job.mu.Unlock()
+		finishFolderArchiveWorker(job, job.ctx.Err())
 		return
 	}
+	job.stopIOCancel = closeSSHOnContextDone(job.ctx, job.client)
+	job.mu.Unlock()
 	info, resolvedPath, err := statRemoteTarget(job.client.Sftp, job.requestedPath)
 	if err != nil {
 		finishFolderArchiveWorker(job, err)
@@ -840,14 +863,18 @@ func cancelFolderArchiveJob(job *folderArchiveJob) {
 		cancel()
 	}
 	job.mu.Lock()
+	wasDownloading := job.status == "downloading"
 	terminal := job.status == "completed" || job.status == "error" || job.status == "cancelled"
-	if !terminal {
+	if !terminal && !wasDownloading {
 		job.status = "cancelled"
 		job.currentPath = ""
 		job.updatedAt = time.Now()
 	}
 	job.mu.Unlock()
-	if job.workFinished() {
+	// When DownloadPreparedDirectoryArchive is actively streaming, cancelling
+	// job.ctx stops the stream and DownloadPreparedDirectoryArchive's defer runs
+	// cleanupResources safely without racing the active SFTP read.
+	if !wasDownloading && job.workFinished() {
 		job.cleanupResources()
 		scheduleFolderArchiveJobRemoval(job, folderArchiveJobResultTTL)
 	}
@@ -927,8 +954,10 @@ func PrepareDirectoryArchive(c *gin.Context) {
 			return
 		}
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), folderArchiveJobMaxRun)
+	baseCtx := core.CopyEgressRequestContext(context.Background(), c.Request.Context())
+	ctx, cancel := context.WithTimeout(baseCtx, folderArchiveJobMaxRun)
 	now := time.Now()
+	cleanupCfg := cloneSFTPClientConfig(client)
 	job := &folderArchiveJob{
 		id:            jobID,
 		owner:         owner,
@@ -941,14 +970,10 @@ func PrepareDirectoryArchive(c *gin.Context) {
 		ctx:           ctx,
 		cancel:        cancel,
 		client:        &client,
+		cleanupConfig: &cleanupCfg,
 		release:       release,
 		workDone:      make(chan struct{}),
 	}
-	// Cancelling the archive context must also close the underlying SSH/SFTP
-	// connection. Context-aware reader/writer wrappers cannot interrupt an
-	// SFTP request that is already blocked inside the transport; closing the
-	// connection makes cancellation and the runtime timeout deterministic.
-	job.stopIOCancel = closeSSHOnContextDone(ctx, job.client)
 	storeResult := storeFolderArchiveJob(job)
 	if storeResult != folderArchiveStoreOK {
 		job.cancel()

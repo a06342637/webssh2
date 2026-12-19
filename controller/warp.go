@@ -56,6 +56,14 @@ type WarpEgressStatus struct {
 var (
 	warpRotateMu sync.Mutex
 
+	warpStatusCache = struct {
+		sync.Mutex
+		inFlight   chan struct{}
+		generation uint64
+		expires    time.Time
+		status     WarpEgressStatus
+	}{}
+
 	// 可在测试中替换的钩子，默认使用真实的代理探测和 Docker CLI。
 	warpProbeTraceFn = probeCloudflareTrace
 	warpDockerExecFn = func(ctx context.Context, args ...string) (string, error) {
@@ -305,11 +313,95 @@ func isCurrentUserAdmin(c *gin.Context) bool {
 	return accountStore.db.Users[username].IsAdmin
 }
 
+func isWarpActive(state string) bool {
+	return state == "on" || state == "plus"
+}
+
+func invalidateWarpStatusCache() {
+	warpStatusCache.Lock()
+	warpStatusCache.generation++
+	warpStatusCache.expires = time.Time{}
+	warpStatusCache.Unlock()
+}
+
+func applyWarpStatusPermissions(status WarpEgressStatus, isAdmin bool) WarpEgressStatus {
+	hasDockerSock := warpDockerSocketExistsFn()
+	status.CanRotate = false
+	status.RotateHint = ""
+	if isAdmin {
+		if status.Mode == "warp" && hasDockerSock {
+			status.CanRotate = true
+		} else if status.Mode != "warp" {
+			status.RotateHint = "当前未启用 Cloudflare WARP 出口模式"
+		} else {
+			status.RotateHint = "需要挂载 Docker Socket（docker-compose.update.yml 或 /var/run/docker.sock）才能在线更换 WARP IP"
+		}
+	} else {
+		// Do not disclose internal proxy topology to non-admin users.
+		status.ProxyScheme = ""
+		status.ProxyHost = ""
+	}
+	return status
+}
+
+func collectWarpEgressStatusCached(ctx context.Context, isAdmin bool, bypassCache bool) WarpEgressStatus {
+	if bypassCache {
+		status := collectWarpEgressStatus(ctx, isAdmin)
+		warpStatusCache.Lock()
+		warpStatusCache.generation++
+		warpStatusCache.status = status
+		warpStatusCache.expires = time.Now().Add(15 * time.Second)
+		warpStatusCache.Unlock()
+		return applyWarpStatusPermissions(status, isAdmin)
+	}
+	for {
+		now := time.Now()
+		warpStatusCache.Lock()
+		if warpStatusCache.inFlight == nil && now.Before(warpStatusCache.expires) {
+			cached := warpStatusCache.status
+			warpStatusCache.Unlock()
+			return applyWarpStatusPermissions(cached, isAdmin)
+		}
+		if inFlight := warpStatusCache.inFlight; inFlight != nil {
+			warpStatusCache.Unlock()
+			select {
+			case <-inFlight:
+				continue
+			case <-ctx.Done():
+				return applyWarpStatusPermissions(WarpEgressStatus{
+					WarpState: "error",
+					CheckedAt: time.Now().UTC().Format(time.RFC3339),
+					Error:     ctx.Err().Error(),
+				}, isAdmin)
+			}
+		}
+		gen := warpStatusCache.generation
+		inFlight := make(chan struct{})
+		warpStatusCache.inFlight = inFlight
+		warpStatusCache.Unlock()
+
+		fresh := collectWarpEgressStatus(ctx, true)
+		warpStatusCache.Lock()
+		if warpStatusCache.generation == gen {
+			warpStatusCache.status = fresh
+			warpStatusCache.expires = time.Now().Add(15 * time.Second)
+		}
+		warpStatusCache.inFlight = nil
+		close(inFlight)
+		warpStatusCache.Unlock()
+		return applyWarpStatusPermissions(fresh, isAdmin)
+	}
+}
+
 // WarpEgressStatusHandler 检测当前服务端出口 IP 与 Cloudflare WARP 状态。
-// 所有可访问页面的用户均可检测，但仅管理员会获得 canRotate=true。
+// 所有通过网关认证的用户均可检测，但仅管理员会获得 canRotate=true。
 func WarpEgressStatusHandler(c *gin.Context) {
+	if !allowAuthAttempt(c, "egress-status", 30, time.Minute) {
+		return
+	}
 	isAdmin := isCurrentUserAdmin(c)
-	status := collectWarpEgressStatus(c.Request.Context(), isAdmin)
+	bypassCache := c.Query("refresh") == "1" || c.Query("force") == "1"
+	status := collectWarpEgressStatusCached(c.Request.Context(), isAdmin, bypassCache)
 	c.JSON(http.StatusOK, gin.H{
 		"ok":   true,
 		"data": status,
@@ -317,9 +409,10 @@ func WarpEgressStatusHandler(c *gin.Context) {
 }
 
 // AdminWarpRotateHandler 仅管理员可调用：触发 Cloudflare WARP 容器重新连接/更换出口 IP，
-// 等待 WARP 隧道恢复后返回最新的出口 IP 状态。
+// 等待 WARP 隧道恢复为 warp=on/plus 后返回最新的出口 IP 状态。
 func AdminWarpRotateHandler(c *gin.Context) {
-	if _, ok := requireAdmin(c); !ok {
+	adminUser, ok := requireAdmin(c)
+	if !ok {
 		return
 	}
 
@@ -352,6 +445,18 @@ func AdminWarpRotateHandler(c *gin.Context) {
 	defer cancel()
 
 	before := collectWarpEgressStatus(ctx, true)
+
+	// Re-verify admin session immediately before invoking privileged Docker CLI.
+	if accountStore != nil {
+		accountStore.mu.RLock()
+		stillAdmin := requireAdminLocked(c, adminUser)
+		accountStore.mu.RUnlock()
+		if !stillAdmin {
+			return
+		}
+	}
+
+	invalidateWarpStatusCache()
 	container := warpContainerName()
 
 	// 先尝试在容器内优雅重连 WARP（disconnect -> connect），如果 warp-cli 不可用则回退到 docker restart。
@@ -372,14 +477,15 @@ func AdminWarpRotateHandler(c *gin.Context) {
 		}
 	}
 
-	// 轮询等待 WARP 隧道恢复可用（最多约 18 秒）。
+	// 轮询等待 WARP 隧道恢复可用且 warp=on/plus（最多约 18 秒），
+	// 防止 warp=off 期间误将建站机直连 IP 当成新 WARP 出口返回。
 	var after WarpEgressStatus
 	for attempt := 0; attempt < 9; attempt++ {
 		if err := warpSleepFn(ctx, 2*time.Second); err != nil {
 			break
 		}
 		after = collectWarpEgressStatus(ctx, true)
-		if after.Error == "" && (after.IPv4 != "" || after.IPv6 != "") {
+		if after.Error == "" && isWarpActive(after.WarpState) && (after.IPv4 != "" || after.IPv6 != "") {
 			break
 		}
 	}
@@ -387,9 +493,28 @@ func AdminWarpRotateHandler(c *gin.Context) {
 		after = collectWarpEgressStatus(ctx, true)
 	}
 
-	changed := (after.IPv4 != "" && after.IPv4 != before.IPv4) || (after.IPv6 != "" && after.IPv6 != before.IPv6)
+	warpReady := after.Error == "" && isWarpActive(after.WarpState) && (after.IPv4 != "" || after.IPv6 != "")
+	if warpReady {
+		warpStatusCache.Lock()
+		warpStatusCache.generation++
+		warpStatusCache.status = after
+		warpStatusCache.expires = time.Now().Add(15 * time.Second)
+		warpStatusCache.Unlock()
+	} else {
+		invalidateWarpStatusCache()
+		// Never expose non-WARP origin IP as a rotated WARP IP when tunnel is still off.
+		if !isWarpActive(after.WarpState) {
+			after.IPv4 = ""
+			after.IPv6 = ""
+			if after.Error == "" {
+				after.Error = "WARP 隧道尚未恢复加密状态（warp=" + after.WarpState + "），请稍后重试检测"
+			}
+		}
+	}
+
+	changed := warpReady && ((after.IPv4 != "" && after.IPv4 != before.IPv4) || (after.IPv6 != "" && after.IPv6 != before.IPv6))
 	msg := "已触发 WARP 重新连接"
-	if after.Error != "" {
+	if !warpReady {
 		msg = "已触发 WARP 重连，但隧道仍在恢复中：" + after.Error
 	} else if changed {
 		msg = "已成功更换 Cloudflare WARP 出口 IP"
@@ -401,7 +526,7 @@ func AdminWarpRotateHandler(c *gin.Context) {
 	_ = json.Valid
 
 	c.JSON(http.StatusOK, gin.H{
-		"ok":           after.Error == "",
+		"ok":           warpReady,
 		"msg":          msg,
 		"changed":      changed,
 		"rotateMethod": rotateMethod,

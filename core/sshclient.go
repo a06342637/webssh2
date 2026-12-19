@@ -213,6 +213,20 @@ func (sclient *SSHClient) GenerateClientContext(ctx context.Context) error {
 	if strings.EqualFold(strings.TrimSpace(os.Getenv("WEBSSH_ALLOW_LEGACY_CIPHERS")), "true") {
 		config.Ciphers = append(config.Ciphers, "aes128-cbc", "3des-cbc", "aes192-cbc", "aes256-cbc")
 	}
+	if sclient.Port == 0 {
+		sclient.Port = 22
+	}
+	// Validate egress policy before preparing host-key callbacks or dialing.
+	if sclient.ProxyHost == "" {
+		sclient.emitStage("dns", "正在解析 DNS 并校验安全策略")
+		if _, err := ValidateEgressTarget(ctx, sclient.Hostname); err != nil {
+			return fmt.Errorf("failed to connect: %w", err)
+		}
+	} else {
+		if _, err := ValidateEgressTarget(ctx, sclient.Hostname); err != nil {
+			return fmt.Errorf("failed to connect via proxy: %w", err)
+		}
+	}
 	hostKeyCheck, err = hostKeyCallbackForScope(sclient.TrustScope, sclient.HostKeyAction, sclient.HostKeyFingerprint)
 	if err != nil {
 		return err
@@ -223,9 +237,6 @@ func (sclient *SSHClient) GenerateClientContext(ctx context.Context) error {
 		Timeout:         sshConnectTimeout,
 		Config:          config,
 		HostKeyCallback: hostKeyCheck,
-	}
-	if sclient.Port == 0 {
-		sclient.Port = 22
 	}
 	// JoinHostPort automatically converts a bare IPv6 literal into [IPv6]:port.
 	addr = net.JoinHostPort(sclient.Hostname, strconv.Itoa(sclient.Port))
@@ -252,10 +263,6 @@ func (sclient *SSHClient) GenerateClientContext(ctx context.Context) error {
 		return nil
 	}
 
-	sclient.emitStage("dns", "正在解析 DNS 并校验安全策略")
-	if _, err := ValidateEgressTarget(ctx, sclient.Hostname); err != nil {
-		return fmt.Errorf("failed to connect: %w", err)
-	}
 	sclient.emitStage("tcp", "正在建立 TCP/网络通道")
 	conn, err := DialOutboundContext(ctx, networkDialer, "tcp", addr)
 	if err != nil {

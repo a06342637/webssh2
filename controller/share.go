@@ -29,6 +29,7 @@ const (
 	shareMaxIVLen         = 64
 	shareMaxLabelLen      = 120
 	shareMaxPerOwner      = 50
+	shareMaxGlobal        = 2000
 	shareMinTTL           = int64(60)
 	// 分享链接一律最多存活 24 小时，用户选的有效期只能更短不能更长。
 	shareMaxTTL = int64(24 * 60 * 60)
@@ -180,6 +181,9 @@ func CreateShare(c *gin.Context) {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"ok": false, "msg": "服务尚未就绪"})
 		return
 	}
+	if !allowAuthAttempt(c, "share-create", 150, time.Minute) {
+		return
+	}
 	owner, loggedIn := shareOwnerFor(c)
 	quotaKey := shareQuotaKeyFor(c, owner, loggedIn)
 
@@ -228,6 +232,11 @@ func CreateShare(c *gin.Context) {
 	}
 	accountStore.ensureMaps()
 	accountStore.cleanupExpiredSharesLocked(now)
+	if len(accountStore.db.Shares) >= shareMaxGlobal {
+		accountStore.mu.Unlock()
+		c.JSON(http.StatusTooManyRequests, gin.H{"ok": false, "msg": "当前站点活跃分享链接数已达上限，请稍后再试"})
+		return
+	}
 	if accountStore.shareCountForOwnerLocked(quotaKey) >= shareMaxPerOwner {
 		accountStore.mu.Unlock()
 		c.JSON(http.StatusTooManyRequests, gin.H{"ok": false, "msg": "未过期的分享链接过多，请先删除一些再试"})
@@ -281,10 +290,23 @@ func GetShare(c *gin.Context) {
 	now := time.Now().Unix()
 	key := shareStorageKey(token)
 
+	// Fast path: non-burn, valid share lookup only needs a read lock.
+	accountStore.mu.RLock()
+	share, found := accountStore.db.Shares[key]
+	accountStore.mu.RUnlock()
+	if found && share.ExpiresAt > now && !share.Burn {
+		c.JSON(http.StatusOK, gin.H{"ok": true, "data": gin.H{
+			"ciphertext": share.Ciphertext,
+			"iv":         share.IV,
+			"burn":       false,
+		}})
+		return
+	}
+
 	accountStore.mu.Lock()
 	accountStore.ensureMaps()
 	accountStore.cleanupExpiredSharesLocked(now)
-	share, found := accountStore.db.Shares[key]
+	share, found = accountStore.db.Shares[key]
 	if found && share.ExpiresAt <= now {
 		delete(accountStore.db.Shares, key)
 		found = false
@@ -331,17 +353,15 @@ func ListShares(c *gin.Context) {
 
 	now := time.Now().Unix()
 	sessionToken, _ := c.Cookie(sessionCookieName)
-	accountStore.mu.Lock()
+	accountStore.mu.RLock()
 	if loggedIn && !accountStore.sessionMatchesAccountLocked(sessionToken, owner) {
-		accountStore.mu.Unlock()
+		accountStore.mu.RUnlock()
 		c.JSON(http.StatusUnauthorized, gin.H{"ok": false, "msg": "请先登录"})
 		return
 	}
-	accountStore.ensureMaps()
-	accountStore.cleanupExpiredSharesLocked(now)
 	items := make([]gin.H, 0, 8)
 	for key, share := range accountStore.db.Shares {
-		if share.Owner != quotaKey {
+		if share.Owner != quotaKey || share.ExpiresAt <= now {
 			continue
 		}
 		items = append(items, gin.H{
@@ -355,7 +375,7 @@ func ListShares(c *gin.Context) {
 			"burn":      share.Burn,
 		})
 	}
-	accountStore.mu.Unlock()
+	accountStore.mu.RUnlock()
 
 	sort.Slice(items, func(i, j int) bool {
 		return items[i]["createdAt"].(int64) > items[j]["createdAt"].(int64)

@@ -237,6 +237,15 @@ func AuthorizeFilePreview(c *gin.Context) *ResponseBody {
 		responseBody.Msg = err.Error()
 		return &responseBody
 	}
+	// Snapshot credentials before GenerateClientContext clears secrets on the
+	// working SSHClient; scrub the copy unless the grant is stored.
+	grantClient := cloneSFTPClientConfig(client)
+	grantStored := false
+	defer func() {
+		if !grantStored {
+			scrubSFTPSessionCredentials(&grantClient)
+		}
+	}()
 	if err := createPreviewSFTPClient(c.Request.Context(), &client); err != nil {
 		responseBody.Msg = err.Error()
 		return &responseBody
@@ -269,7 +278,7 @@ func AuthorizeFilePreview(c *gin.Context) *ResponseBody {
 		filename = "preview"
 	}
 	grant := &previewGrant{
-		token: token, owner: owner, client: cloneSFTPClientConfig(client),
+		token: token, owner: owner, client: grantClient,
 		path: requestedPath, targetPath: targetPath, filename: filename,
 		kind: spec.Kind, mime: spec.MIME, size: info.Size(),
 		modifiedAt: info.ModTime().UnixNano(), expiresAt: time.Now().Add(previewGrantTTL),
@@ -283,6 +292,7 @@ func AuthorizeFilePreview(c *gin.Context) *ResponseBody {
 		}
 		return &responseBody
 	}
+	grantStored = true
 	responseBody.Data = gin.H{
 		"url":       "/file/preview/stream?token=" + token,
 		"token":     token,

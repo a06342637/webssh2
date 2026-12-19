@@ -39,6 +39,7 @@ const (
 type wsOutput struct {
 	ws        *websocket.Conn
 	mu        *sync.Mutex
+	sendMu    sync.Mutex
 	bufMu     sync.Mutex
 	buf       []byte
 	timer     *time.Timer
@@ -99,6 +100,9 @@ func releaseWsOutputBuf(bp *[]byte) {
 }
 
 func (w *wsOutput) Flush() error {
+	w.sendMu.Lock()
+	defer w.sendMu.Unlock()
+
 	w.bufMu.Lock()
 	if w.timer != nil {
 		w.timer.Stop()
@@ -148,37 +152,15 @@ func (w *wsOutput) Write(p []byte) (int, error) {
 	now := time.Now()
 	isInteractiveEcho := len(w.buf) == 0 && len(p) <= wsOutputEchoMaxBytes && (w.lastWrite.IsZero() || now.Sub(w.lastWrite) >= wsOutputBurstGapDuration)
 	w.lastWrite = now
-	if isInteractiveEcho {
-		bp := acquireWsOutputBuf(len(p))
-		*bp = append(*bp, p...)
-		w.bufMu.Unlock()
-		err := w.writeFrame(*bp)
-		releaseWsOutputBuf(bp)
-		if err != nil {
-			w.bufMu.Lock()
-			w.lastErr = err
-			w.bufMu.Unlock()
-			return 0, err
-		}
-		return len(p), nil
-	}
-
 	w.buf = append(w.buf, p...)
-	if len(w.buf) >= wsOutputCoalesceBytes {
+	shouldFlushNow := isInteractiveEcho || len(w.buf) >= wsOutputCoalesceBytes
+	if shouldFlushNow {
 		if w.timer != nil {
 			w.timer.Stop()
 			w.timer = nil
 		}
-		bp := acquireWsOutputBuf(len(w.buf))
-		*bp = append(*bp, w.buf...)
-		w.buf = w.buf[:0]
 		w.bufMu.Unlock()
-		err := w.writeFrame(*bp)
-		releaseWsOutputBuf(bp)
-		if err != nil {
-			w.bufMu.Lock()
-			w.lastErr = err
-			w.bufMu.Unlock()
+		if err := w.Flush(); err != nil {
 			return 0, err
 		}
 		return len(p), nil

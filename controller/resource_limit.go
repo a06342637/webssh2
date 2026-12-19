@@ -64,6 +64,14 @@ var rdpSlots = struct {
 	Clients map[string]int
 }{Clients: make(map[string]int)}
 
+// Long-lived network monitor WebSockets use their own budget so they cannot
+// starve short-lived SSH/SFTP operations.
+var sysInfoNetSlots = struct {
+	sync.Mutex
+	Total   int
+	Clients map[string]int
+}{Clients: make(map[string]int)}
+
 func acquireClientSlot(c *gin.Context, slots *struct {
 	sync.Mutex
 	Total   int
@@ -169,6 +177,13 @@ func acquireUploadProgressSlot(c *gin.Context) (func(), bool) {
 		envPositiveInt("WEBSSH_MAX_UPLOAD_PROGRESS_CONNECTIONS", 32),
 		envPositiveInt("WEBSSH_MAX_UPLOAD_PROGRESS_CONNECTIONS_PER_CLIENT", 4),
 		"上传进度连接过多，请稍后重试")
+}
+
+func acquireSysInfoNetSlot(c *gin.Context) (func(), bool) {
+	return acquireClientSlot(c, &sysInfoNetSlots,
+		envPositiveInt("WEBSSH_MAX_SYSINFO_NET", 32),
+		envPositiveInt("WEBSSH_MAX_SYSINFO_NET_PER_CLIENT", 4),
+		"网络监控连接过多，请稍后重试")
 }
 
 // acquireRDPSlot 限制并发 RDP 会话。每条会话都占着一个到目标机的 TLS
