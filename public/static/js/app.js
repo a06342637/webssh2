@@ -12483,28 +12483,34 @@ function unlockPrivacyMask() {
 
 
 // ==================== Cloudflare WARP 出口 IP 实时状态与更换 ====================
-var warpEgressState = {
-    open: false,
-    loading: false,
-    rotating: false,
-    data: null,
-    lastCheckedAt: 0
-};
+function getWarpEgressState() {
+    if (!window.__warpEgressState) {
+        window.__warpEgressState = {
+            open: false,
+            loading: false,
+            rotating: false,
+            data: null,
+            lastCheckedAt: 0
+        };
+    }
+    return window.__warpEgressState;
+}
 
 function isWarpAdminLoggedIn() {
     return !!(typeof currentAccount !== 'undefined' && currentAccount && currentAccount.isAdmin);
 }
 
 function syncWarpEgressAdminUI() {
+    var state = getWarpEgressState();
     var rotateBtn = document.getElementById('warpRotateBtn');
     var roleHint = document.getElementById('warpRoleHint');
     var isAdmin = isWarpAdminLoggedIn();
-    var data = warpEgressState.data;
+    var data = state.data;
 
     if (rotateBtn) {
         rotateBtn.hidden = !isAdmin;
         if (isAdmin) {
-            var disableRotate = warpEgressState.rotating || warpEgressState.loading || (data && data.mode !== 'warp');
+            var disableRotate = state.rotating || state.loading || (data && data.mode !== 'warp');
             rotateBtn.disabled = !!disableRotate;
             if (data && data.rotateHint && !data.canRotate) {
                 rotateBtn.title = data.rotateHint;
@@ -12553,7 +12559,7 @@ function formatWarpCheckedTime(iso) {
 }
 
 function renderWarpEgressStatus(data) {
-    warpEgressState.data = data || null;
+    getWarpEgressState().data = data || null;
     var dot = document.getElementById('warpStatusDot');
     var btnLabel = document.getElementById('warpBtnLabel');
     var badge = document.getElementById('warpModeBadge');
@@ -12652,43 +12658,45 @@ function renderWarpEgressStatus(data) {
 }
 
 function setWarpBusyState(kind, busy) {
+    var st = getWarpEgressState();
     var checkBtn = document.getElementById('warpCheckBtn');
     var rotateBtn = document.getElementById('warpRotateBtn');
     var dot = document.getElementById('warpStatusDot');
     var badge = document.getElementById('warpModeBadge');
 
     if (kind === 'check') {
-        warpEgressState.loading = busy;
+        st.loading = busy;
     } else if (kind === 'rotate') {
-        warpEgressState.rotating = busy;
+        st.rotating = busy;
     }
 
-    var anyBusy = warpEgressState.loading || warpEgressState.rotating;
+    var anyBusy = st.loading || st.rotating;
     if (checkBtn) {
         checkBtn.disabled = anyBusy;
-        checkBtn.classList.toggle('loading', warpEgressState.loading);
+        checkBtn.classList.toggle('loading', st.loading);
         var checkSpan = checkBtn.querySelector('span');
-        if (checkSpan) checkSpan.textContent = warpEgressState.loading ? '检测中...' : '检测出口 IP';
+        if (checkSpan) checkSpan.textContent = st.loading ? '检测中...' : '检测出口 IP';
     }
     if (rotateBtn) {
-        rotateBtn.classList.toggle('loading', warpEgressState.rotating);
+        rotateBtn.classList.toggle('loading', st.rotating);
         var rotSpan = rotateBtn.querySelector('span');
-        if (rotSpan) rotSpan.textContent = warpEgressState.rotating ? '更换中...' : '更换出口 IP';
+        if (rotSpan) rotSpan.textContent = st.rotating ? '更换中...' : '更换出口 IP';
     }
     if (anyBusy) {
         if (dot) dot.setAttribute('data-state', 'loading');
         if (badge) {
             badge.setAttribute('data-state', 'loading');
-            badge.textContent = warpEgressState.rotating ? '正在更换...' : '正在检测...';
+            badge.textContent = st.rotating ? '正在更换...' : '正在检测...';
         }
     }
     syncWarpEgressAdminUI();
 }
 
 async function checkWarpEgressStatus(force) {
-    if (warpEgressState.loading || warpEgressState.rotating) return;
+    var st = getWarpEgressState();
+    if (st.loading || st.rotating) return;
     var now = Date.now();
-    if (!force && warpEgressState.data && now - warpEgressState.lastCheckedAt < 15000) {
+    if (!force && st.data && now - st.lastCheckedAt < 15000) {
         syncWarpEgressAdminUI();
         return;
     }
@@ -12703,7 +12711,7 @@ async function checkWarpEgressStatus(force) {
         if (!resp.ok || !payload || !payload.data) {
             throw new Error((payload && payload.msg) || ('检测失败 (HTTP ' + resp.status + ')'));
         }
-        warpEgressState.lastCheckedAt = Date.now();
+        st.lastCheckedAt = Date.now();
         renderWarpEgressStatus(payload.data);
     } catch (err) {
         var dot = document.getElementById('warpStatusDot');
@@ -12720,11 +12728,12 @@ async function checkWarpEgressStatus(force) {
 }
 
 async function rotateWarpEgressIp() {
+    var st = getWarpEgressState();
     if (!isWarpAdminLoggedIn()) {
         setWarpFeedback('请先在脚本书签中登录管理员账号（admin）后再更换出口 IP', 'error');
         return;
     }
-    if (warpEgressState.rotating || warpEgressState.loading) return;
+    if (st.rotating || st.loading) return;
     setWarpBusyState('rotate', true);
     setWarpFeedback('正在触发 Cloudflare WARP 重新连接并等待新出口 IP，请稍候...', 'info');
     try {
@@ -12738,7 +12747,7 @@ async function rotateWarpEgressIp() {
             throw new Error((payload && payload.msg) || ('更换失败 (HTTP ' + resp.status + ')'));
         }
         if (payload.data) {
-            warpEgressState.lastCheckedAt = Date.now();
+            st.lastCheckedAt = Date.now();
             renderWarpEgressStatus(payload.data);
         }
         setWarpFeedback(payload.msg || '已完成 WARP 出口重连', payload.ok ? 'success' : 'error');
@@ -12757,7 +12766,7 @@ async function rotateWarpEgressIp() {
 }
 
 function copyWarpIp(kind) {
-    var data = warpEgressState.data;
+    var data = getWarpEgressState().data;
     var val = data ? data[kind] : '';
     if (!val) return;
     if (navigator.clipboard && navigator.clipboard.writeText) {
@@ -12770,7 +12779,7 @@ function copyWarpIp(kind) {
 function closeWarpEgressMenu() {
     var menu = document.getElementById('warpEgressMenu');
     var btn = document.getElementById('warpEgressButton');
-    warpEgressState.open = false;
+    getWarpEgressState().open = false;
     if (menu) {
         menu.classList.remove('open');
         menu.setAttribute('aria-hidden', 'true');
@@ -12781,14 +12790,15 @@ function closeWarpEgressMenu() {
 }
 
 function toggleWarpEgressMenu(forceOpen) {
+    var st = getWarpEgressState();
     var menu = document.getElementById('warpEgressMenu');
     var btn = document.getElementById('warpEgressButton');
     if (!menu || !btn) return;
-    var nextOpen = typeof forceOpen === 'boolean' ? forceOpen : !warpEgressState.open;
+    var nextOpen = typeof forceOpen === 'boolean' ? forceOpen : !st.open;
     if (nextOpen && typeof closeConnectionSettingsMenu === 'function') {
         closeConnectionSettingsMenu();
     }
-    warpEgressState.open = nextOpen;
+    st.open = nextOpen;
     menu.classList.toggle('open', nextOpen);
     menu.setAttribute('aria-hidden', nextOpen ? 'false' : 'true');
     btn.setAttribute('aria-expanded', nextOpen ? 'true' : 'false');
@@ -12799,7 +12809,7 @@ function toggleWarpEgressMenu(forceOpen) {
 }
 
 document.addEventListener('click', function (e) {
-    if (!warpEgressState.open) return;
+    if (!getWarpEgressState().open) return;
     var wrap = document.getElementById('warpEgressWrap');
     if (wrap && !wrap.contains(e.target)) {
         closeWarpEgressMenu();
@@ -12807,7 +12817,7 @@ document.addEventListener('click', function (e) {
 });
 
 document.addEventListener('keydown', function (e) {
-    if (e.key === 'Escape' && warpEgressState.open) {
+    if (e.key === 'Escape' && getWarpEgressState().open) {
         closeWarpEgressMenu();
     }
 });
