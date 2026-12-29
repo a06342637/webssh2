@@ -3683,9 +3683,10 @@ test('v0.7.9 visual, security, and functional hardening invariants', () => {
     assert.equal(bgDefaultFn.includes('#282a36'), false);
     assert.equal(bgDefaultFn.includes('#002b36'), false);
 
-    // 5. Paste guard checks untrimmed text (catching trailing newline) and delivers via pasteTextToSshSession
-    assert.match(appSource, /var hasNewline = \/\[\\r\\n\]\/\.test\(text\)/);
-    assert.match(appSource, /openPasteGuardModal\(text, function \(confirmedText\)[\s\S]*pasteTextToSshSession\(targetSession, confirmedText\)/);
+    // 5. Multiline paste goes directly to pasteTextToSshSession without a confirmation modal
+    assert.doesNotMatch(appSource, /openPasteGuardModal/);
+    assert.doesNotMatch(indexSource, /id="pasteGuardModal"/);
+    assert.match(extractFunction('termPaste'), /pasteTextToSshSession\(targetSession, text\)/);
 
     // 6. SFTP keyboard nav never hijacks editable controls, remote editor, or modals
     const sftpKbFn = extractFunction('handleSftpKeyboardNav');

@@ -1754,23 +1754,6 @@
         </div>
     </div>
 
-    <div class="modal-overlay" id="pasteGuardModal" role="dialog" aria-modal="true" aria-label="多行粘贴安全确认">
-        <div class="modal-card glass-card paste-guard-card">
-            <div class="modal-hd">
-                <span>多行粘贴安全确认</span>
-                <button type="button" class="modal-close" onclick="closePasteGuardModal()">×</button>
-            </div>
-            <div class="modal-body">
-                <div class="paste-guard-desc" id="pasteGuardDesc">即将向终端粘贴多行内容，可能导致命令立即逐行执行，请核对后再确认：</div>
-                <pre class="paste-guard-preview" id="pasteGuardPreview"></pre>
-                <div class="modal-actions">
-                    <button type="button" class="term-conn-btn" onclick="closePasteGuardModal()">取消</button>
-                    <button type="button" class="term-conn-btn primary" onclick="confirmPasteGuard()">确认粘贴</button>
-                </div>
-            </div>
-        </div>
-    </div>
-
     <div class="modal-overlay" id="dangerGuardModal" role="dialog" aria-modal="true" aria-label="高危命令二次确认">
         <div class="modal-card glass-card paste-guard-card danger-guard-card">
             <div class="modal-hd">

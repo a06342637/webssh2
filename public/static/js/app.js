@@ -234,8 +234,6 @@ document.addEventListener('keydown', function (e) {
     if (e.key === 'Escape') {
         var dangerGuardModal = document.getElementById('dangerGuardModal');
         if (dangerGuardModal && dangerGuardModal.classList.contains('show')) { closeDangerGuardModal(); return; }
-        var pasteGuardModal = document.getElementById('pasteGuardModal');
-        if (pasteGuardModal && pasteGuardModal.classList.contains('show')) { closePasteGuardModal(); return; }
         var rdpSettingsModal = document.getElementById('rdpSettingsModal');
         if (rdpSettingsModal && rdpSettingsModal.classList.contains('show')) { if (typeof closeRdpSettings === 'function') closeRdpSettings(); return; }
         var sftpDirModal = document.getElementById('sftpDirModal');
@@ -12339,75 +12337,12 @@ function cloneSessionTab(idx) {
     showToast('已克隆会话 ' + src.hostname, 'info');
 }
 
-var _pendingPasteGuardCallback = null;
-
-function openPasteGuardModal(text, onConfirm) {
-    var modal = document.getElementById('pasteGuardModal');
-    var preview = document.getElementById('pasteGuardPreview');
-    var desc = document.getElementById('pasteGuardDesc');
-    if (!modal || !preview) {
-        if (typeof onConfirm === 'function') onConfirm(text);
-        return;
-    }
-    var lines = String(text || '').split(/\r?\n/).length;
-    if (desc) desc.textContent = '检测到剪贴板包含 ' + lines + ' 行内容，直接粘贴可能导致多条命令立即执行，请核对后再确认：';
-    preview.textContent = String(text || '').slice(0, 4000);
-    _pendingPasteGuardCallback = function () { if (typeof onConfirm === 'function') onConfirm(text); };
-    modal.classList.add('show');
-}
-
-function closePasteGuardModal() {
-    var modal = document.getElementById('pasteGuardModal');
-    if (modal) modal.classList.remove('show');
-    _pendingPasteGuardCallback = null;
-}
-
-function confirmPasteGuard() {
-    var cb = _pendingPasteGuardCallback;
-    closePasteGuardModal();
-    if (typeof cb === 'function') cb();
-}
-
 (function () {
-    var pasteModal = document.getElementById('pasteGuardModal');
-    if (pasteModal) {
-        pasteModal.addEventListener('click', function (e) {
-            if (e.target === pasteModal) closePasteGuardModal();
-        });
-    }
     var dangerModal = document.getElementById('dangerGuardModal');
     if (dangerModal) {
         dangerModal.addEventListener('click', function (e) {
             if (e.target === dangerModal) closeDangerGuardModal();
         });
-    }
-    if (typeof window.termPaste === 'function') {
-        var originalTermPaste = window.termPaste;
-        window.termPaste = function () {
-            var active = typeof getActiveSession === 'function' ? getActiveSession() : null;
-            if (!active || active.kind === 'rdp' || !navigator.clipboard || typeof navigator.clipboard.readText !== 'function') {
-                return originalTermPaste.apply(this, arguments);
-            }
-            var targetSession = active;
-            var targetGen = targetSession._connectGeneration || 0;
-            navigator.clipboard.readText().then(function (text) {
-                if (!text || (targetSession._connectGeneration || 0) !== targetGen) return;
-                // Check UNTRIMMED text so single-line commands ending with \n or dangerous commands
-                // can never bypass confirmation and execute immediately.
-                var hasNewline = /[\r\n]/.test(text);
-                var dangerous = typeof isDangerousCommand === 'function' && isDangerousCommand(text);
-                if (hasNewline || dangerous) {
-                    openPasteGuardModal(text, function (confirmedText) {
-                        if ((targetSession._connectGeneration || 0) !== targetGen) return;
-                        pasteTextToSshSession(targetSession, confirmedText);
-                    });
-                    return;
-                }
-                pasteTextToSshSession(targetSession, text);
-            }).catch(function () {
-                originalTermPaste.apply(window, arguments);
-            });
-        };
     }
 })();
 
