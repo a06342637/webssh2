@@ -11296,17 +11296,68 @@ function applyEdgeScale(val) {
     });
 }
 
-function sanitizeCssBgImageUrl(raw) {
+var DEFAULT_BG_OVERLAY_OPACITY = 20;
+var _bgImageLoadSeq = 0;
+
+function sanitizeBgImageUrl(raw) {
     var str = String(raw || '').trim();
     if (!str) return '';
     if (/[\r\n\0]/.test(str)) return '';
     try {
         var parsed = new URL(str, location.href);
         if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return '';
-        return parsed.href.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+        return parsed.href;
     } catch (e) {
         return '';
     }
+}
+
+function sanitizeCssBgImageUrl(raw) {
+    var safeUrl = sanitizeBgImageUrl(raw);
+    if (!safeUrl) return '';
+    return safeUrl.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+}
+
+function normalizeBgOverlayOpacity(val) {
+    var num = parseInt(val, 10);
+    if (!Number.isFinite(num)) return DEFAULT_BG_OVERLAY_OPACITY;
+    return Math.max(0, Math.min(100, num));
+}
+
+function applyBgOverlaySettings(settings) {
+    settings = settings || {};
+    var enabled = settings.bgOverlayEnabled !== false;
+    var opacity = normalizeBgOverlayOpacity(settings.bgOverlayOpacity);
+    document.documentElement.style.setProperty('--bg-overlay-opacity', enabled ? (opacity / 100).toFixed(2) : '0');
+    var toggle = document.getElementById('toggleBgOverlay');
+    if (toggle) toggle.checked = enabled;
+    var range = document.getElementById('bgOverlayRange');
+    if (range) {
+        range.value = opacity;
+        range.disabled = !enabled;
+    }
+    var label = document.getElementById('bgOverlayLabel');
+    if (label) label.textContent = opacity + '%';
+    var row = document.getElementById('bgOverlayOpacityRow');
+    if (row) row.classList.toggle('is-disabled', !enabled);
+}
+
+function toggleBgOverlayEffect() {
+    var toggle = document.getElementById('toggleBgOverlay');
+    var enabled = !!(toggle && toggle.checked);
+    var s = loadSettings();
+    s.bgOverlayEnabled = enabled;
+    s.bgOverlayOpacity = normalizeBgOverlayOpacity(s.bgOverlayOpacity);
+    saveSettings(s);
+    applyBgOverlaySettings(s);
+}
+
+function changeBgOverlayOpacity(val) {
+    var opacity = normalizeBgOverlayOpacity(val);
+    var s = loadSettings();
+    s.bgOverlayOpacity = opacity;
+    saveSettings(s);
+    applyBgOverlaySettings(s);
 }
 
 function isValidHexColor(val) {
@@ -11316,27 +11367,54 @@ function isValidHexColor(val) {
 function applyBgImage() {
     var btn = document.getElementById('bgImageSaveBtn');
     var rawUrl = document.getElementById('bgImageUrl').value.trim();
-    var safeUrl = rawUrl ? sanitizeCssBgImageUrl(rawUrl) : '';
+    var safeUrl = rawUrl ? sanitizeBgImageUrl(rawUrl) : '';
     if (rawUrl && !safeUrl) {
         showToast('仅支持 http:// 或 https:// 图片链接', 'error');
         return;
     }
     var s = loadSettings();
     s.bgImage = safeUrl;
+    var toggle = document.getElementById('toggleBgOverlay');
+    if (toggle) s.bgOverlayEnabled = !!toggle.checked;
+    var range = document.getElementById('bgOverlayRange');
+    s.bgOverlayOpacity = normalizeBgOverlayOpacity(range ? range.value : s.bgOverlayOpacity);
     saveSettings(s);
-    setBgImage(safeUrl);
+    applyBgOverlaySettings(s);
+    setBgImage(safeUrl, { notifyError: true });
     if (btn) { btn.classList.add('saved'); btn.textContent = '已保存'; }
     showToast(safeUrl ? '背景已设置' : '背景已清除', 'success');
 }
 
-function setBgImage(url) {
+function setBgImage(url, opts) {
     var el = document.getElementById('customBg');
     if (!el) return;
-    var safeUrl = sanitizeCssBgImageUrl(url);
+    var img = document.getElementById('customBgImg');
+    var safeUrl = sanitizeBgImageUrl(url);
+    var seq = ++_bgImageLoadSeq;
     if (safeUrl) {
-        el.style.backgroundImage = 'url("' + safeUrl + '")';
-        el.style.display = 'block';
+        if (img) {
+            el.style.backgroundImage = '';
+            img.onload = function () {
+                if (seq !== _bgImageLoadSeq) return;
+            };
+            img.onerror = function () {
+                if (seq !== _bgImageLoadSeq) return;
+                if (opts && opts.notifyError) {
+                    showToast('背景图片加载失败，请检查链接是否可访问', 'error');
+                }
+            };
+            img.src = safeUrl;
+            el.style.display = 'block';
+        } else {
+            el.style.backgroundImage = 'url("' + sanitizeCssBgImageUrl(safeUrl) + '")';
+            el.style.display = 'block';
+        }
     } else {
+        if (img) {
+            img.onload = null;
+            img.onerror = null;
+            img.removeAttribute('src');
+        }
         el.style.backgroundImage = '';
         el.style.display = 'none';
     }
@@ -11356,6 +11434,7 @@ function renderBgSwatches() {
     document.getElementById('cardScaleLabel').textContent = (s.cardScale || 100) + '%';
     document.getElementById('edgeScaleLabel').textContent = (s.edgeScale || 100) + '%';
     document.getElementById('bgImageUrl').value = s.bgImage || '';
+    applyBgOverlaySettings(s);
     document.getElementById('blurRange').value = s.blur != null ? s.blur : 20;
     document.getElementById('blurLabel').textContent = (s.blur != null ? s.blur : 20) + 'px';
     document.getElementById('toggleParticles').checked = s.particles !== false;
@@ -11419,6 +11498,8 @@ function resetAllSettings() {
     applyPageZoom(100);
     document.documentElement.style.removeProperty('--bg');
     document.documentElement.style.removeProperty('--blur');
+    document.documentElement.style.removeProperty('--bg-overlay-opacity');
+    applyBgOverlaySettings({ bgOverlayEnabled: true, bgOverlayOpacity: DEFAULT_BG_OVERLAY_OPACITY });
     setBgImage('');
     document.getElementById('particles').style.display = '';
     document.querySelector('.bg-animation').style.display = '';
@@ -11447,6 +11528,7 @@ function resetAllSettings() {
 function initSettings() {
     var s = loadSettings();
     applyPageZoom(s.zoom || 100);
+    applyBgOverlaySettings(s);
     if (s.bgImage) {
         setBgImage(s.bgImage);
     }

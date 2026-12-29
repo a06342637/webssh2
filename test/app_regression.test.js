@@ -3715,3 +3715,29 @@ test('v0.7.9 visual, security, and functional hardening invariants', () => {
     const previewGoSource = fs.readFileSync(path.join(__dirname, '..', 'controller', 'preview_stream.go'), 'utf8');
     assert.match(previewGoSource, /grantClient := cloneSFTPClientConfig\(client\)/);
 });
+
+test('v0.7.10 external background image CSP and customizable dark overlay persistence', () => {
+    const mainGoSource = fs.readFileSync(path.join(__dirname, '..', 'main.go'), 'utf8');
+    assert.match(mainGoSource, /img-src 'self' data: blob: https: http:;/);
+
+    assert.match(indexSource, /id="customBgImg"/);
+    assert.match(indexSource, /id="toggleBgOverlay"/);
+    assert.match(indexSource, /id="bgOverlayRange"/);
+    assert.match(indexSource, /id="bgOverlayLabel"/);
+    assert.match(indexSource, /var bgOverlayOpacity = parseInt\(s\.bgOverlayOpacity, 10\);[\s\S]*bgOverlayOpacity = 20;[\s\S]*--bg-overlay-opacity/);
+
+    assert.match(styleSource, /#particles\{position:fixed;inset:0;z-index:2;pointer-events:none\}/);
+    assert.match(styleSource, /\.custom-bg\{position:fixed;inset:0;z-index:1;/);
+    assert.match(styleSource, /\.custom-bg::after\{[^}]*var\(--bg-overlay-opacity,\.2\)/);
+
+    const setBgFn = extractFunction('setBgImage');
+    assert.match(setBgFn, /getElementById\('customBgImg'\)/);
+    assert.match(setBgFn, /img\.src = safeUrl;/);
+    assert.match(extractFunction('sanitizeBgImageUrl'), /parsed\.protocol !== 'http:' && parsed\.protocol !== 'https:'/);
+    assert.match(extractFunction('applyBgOverlaySettings'), /--bg-overlay-opacity/);
+    assert.match(extractFunction('toggleBgOverlayEffect'), /saveSettings\(s\)/);
+    assert.match(extractFunction('changeBgOverlayOpacity'), /saveSettings\(s\)/);
+    assert.match(extractFunction('initSettings'), /applyBgOverlaySettings\(s\)/);
+    assert.match(extractFunction('renderBgSwatches'), /applyBgOverlaySettings\(s\)/);
+    assert.match(extractFunction('resetAllSettings'), /bgOverlayEnabled:\s*true,\s*bgOverlayOpacity:\s*DEFAULT_BG_OVERLAY_OPACITY/);
+});

@@ -60,6 +60,11 @@
             if (Number.isFinite(blur) && blur >= 0 && blur <= 80) {
                 root.style.setProperty('--blur', blur + 'px');
             }
+            // Background dark overlay (default enabled, 20%)
+            var bgOverlayEnabled = s.bgOverlayEnabled !== false;
+            var bgOverlayOpacity = parseInt(s.bgOverlayOpacity, 10);
+            if (!Number.isFinite(bgOverlayOpacity) || bgOverlayOpacity < 0 || bgOverlayOpacity > 100) bgOverlayOpacity = 20;
+            root.style.setProperty('--bg-overlay-opacity', bgOverlayEnabled ? (bgOverlayOpacity / 100).toFixed(2) : '0');
         } catch(e){}
     })();
     </script>
@@ -81,7 +86,7 @@
     </div>
 
     <!-- Custom background image -->
-    <div class="custom-bg" id="customBg"></div>
+    <div class="custom-bg" id="customBg"><img class="custom-bg-img" id="customBgImg" alt="" referrerpolicy="no-referrer"></div>
 
     <!-- Settings Panel -->
     <div class="settings-overlay" id="settingsOverlay" onclick="toggleSettings()"></div>
@@ -148,6 +153,17 @@
                 <div class="set-row">
                     <input type="url" id="bgImageUrl" placeholder="输入图片链接..." value="">
                     <button class="set-save-btn" id="bgImageSaveBtn" onclick="applyBgImage()">保存</button>
+                </div>
+                <div class="set-row">
+                    <label>暗色遮罩层</label>
+                    <label class="checkbox-field" for="toggleBgOverlay" style="flex:0;padding:0">
+                        <input type="checkbox" id="toggleBgOverlay" checked onchange="toggleBgOverlayEffect()">
+                        <span class="checkbox-custom"></span>
+                    </label>
+                </div>
+                <div class="set-row" id="bgOverlayOpacityRow">
+                    <label>遮罩暗度 <span id="bgOverlayLabel">20%</span></label>
+                    <input type="range" id="bgOverlayRange" min="0" max="100" step="1" value="20" oninput="changeBgOverlayOpacity(this.value)" style="flex:2;accent-color:var(--c1)">
                 </div>
             </div>
             <div class="set-group">
