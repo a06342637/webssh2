@@ -11193,7 +11193,7 @@ function applyCardScale(val) {
     // clamping back to auto-fit while only the percentage label keeps changing.
     el.style.transform = '';
     el.style.zoom = scale === 1 ? '' : String(scale);
-    el.style.maxHeight = Math.max(1, Math.floor(loginAvailableHeight() / scale)) + 'px';
+    el.style.maxHeight = '';
 }
 
 // 登录卡片真正可用的高度：视口减掉固定在底部的页脚，再留一点余量。
@@ -11246,9 +11246,7 @@ function fitLoginCard() {
     // 缩到下限仍然装不下（极矮窗口）时，退回可滚动，别把内容裁死
     // 缩到下限仍然装不下（极矮窗口）时退回可滚动。上限同样要按缩放前的
     // 坐标给，否则 100dvh 会在 zoom 坐标系里再缩一次。
-    container.style.maxHeight = (natural * scale > avail + 1)
-        ? Math.ceil(avail / scale) + 'px'
-        : 'none';
+    container.style.maxHeight = '';
 }
 
 function scheduleLoginFit() {

@@ -3741,3 +3741,12 @@ test('v0.7.10 external background image CSP and customizable dark overlay persis
     assert.match(extractFunction('renderBgSwatches'), /applyBgOverlaySettings\(s\)/);
     assert.match(extractFunction('resetAllSettings'), /bgOverlayEnabled:\s*true,\s*bgOverlayOpacity:\s*DEFAULT_BG_OVERLAY_OPACITY/);
 });
+
+test('v0.7.11 login container does not clip login card shadow into an outer box', () => {
+    assert.match(styleSource, /\.login-layout\{[^}]*overflow-y:auto/);
+    assert.match(styleSource, /\.login-container\{[^}]*overflow:visible/);
+    assert.doesNotMatch(styleSource, /\.login-container\{[^}]*overflow-y:auto/);
+
+    const version = fs.readFileSync(path.join(__dirname, '..', 'VERSION'), 'utf8').trim();
+    assert.equal(version, '0.7.11');
+});
