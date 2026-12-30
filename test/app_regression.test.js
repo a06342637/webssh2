@@ -3748,5 +3748,28 @@ test('v0.7.11 login container does not clip login card shadow into an outer box'
     assert.doesNotMatch(styleSource, /\.login-container\{[^}]*overflow-y:auto/);
 
     const version = fs.readFileSync(path.join(__dirname, '..', 'VERSION'), 'utf8').trim();
-    assert.equal(version, '0.7.11');
+    assert.match(version, /^\d+\.\d+\.\d+$/);
+});
+
+test('v0.7.12 SSH terminal supports shared and customizable wallpaper with shared dark overlay', () => {
+    assert.match(indexSource, /id="toggleTermBgImage"/);
+    assert.match(indexSource, /id="termBgImageUrl"/);
+    assert.match(indexSource, /id="termBgImageSaveBtn"/);
+
+    assert.match(styleSource, /body\.terminal-active:not\(\.term-bg-image-active\)\s*\.custom-bg/);
+    assert.match(styleSource, /body\.term-bg-image-active:not\(\.active-rdp\)\s*\.term-main/);
+    assert.match(styleSource, /body\.term-bg-image-active:not\(\.active-rdp\)\s*\.term-instance\s+\.xterm\s*\{[^}]*background:\s*transparent\s*!important/);
+
+    assert.match(extractFunction('getEffectiveBgImageUrl'), /settings\.termBgImageEnabled === false/);
+    assert.match(extractFunction('getEffectiveBgImageUrl'), /sanitizeBgImageUrl\(settings\.termBgImage\) \|\| loginUrl/);
+    assert.match(extractFunction('isTerminalWallpaperActive'), /getEffectiveBgImageUrl\(settings,\s*true\)/);
+    assert.match(extractFunction('toggleTermBgImageEffect'), /saveSettings\(s\)/);
+    assert.match(extractFunction('applyTermBgImage'), /saveSettings\(s\)/);
+    assert.match(extractFunction('syncActiveBackgroundView'), /term-bg-image-active/);
+    assert.match(extractFunction('setBgImage'), /safeUrl === _currentBgImageUrl/);
+    assert.match(extractFunction('buildTerminalTheme'), /isTerminalWallpaperActive\(\)/);
+    assert.match(extractFunction('initSettings'), /addEventListener\('webssh:viewchange'/);
+
+    const version = fs.readFileSync(path.join(__dirname, '..', 'VERSION'), 'utf8').trim();
+    assert.equal(version, '0.7.12');
 });

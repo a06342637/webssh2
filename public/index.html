@@ -155,6 +155,17 @@
                     <button class="set-save-btn" id="bgImageSaveBtn" onclick="applyBgImage()">保存</button>
                 </div>
                 <div class="set-row">
+                    <label>SSH 终端显示壁纸</label>
+                    <label class="checkbox-field" for="toggleTermBgImage" style="flex:0;padding:0">
+                        <input type="checkbox" id="toggleTermBgImage" checked onchange="toggleTermBgImageEffect()">
+                        <span class="checkbox-custom"></span>
+                    </label>
+                </div>
+                <div class="set-row" id="termBgImageRow">
+                    <input type="url" id="termBgImageUrl" placeholder="SSH 终端壁纸（留空默认同登录页）" value="">
+                    <button class="set-save-btn" id="termBgImageSaveBtn" onclick="applyTermBgImage()">保存</button>
+                </div>
+                <div class="set-row">
                     <label>暗色遮罩层</label>
                     <label class="checkbox-field" for="toggleBgOverlay" style="flex:0;padding:0">
                         <input type="checkbox" id="toggleBgOverlay" checked onchange="toggleBgOverlayEffect()">

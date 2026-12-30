@@ -3924,6 +3924,16 @@ body.active-rdp .term-main,
 body.active-rdp .term-body {
     background: #000 !important;
 }
+body.terminal-active:not(.term-bg-image-active) .custom-bg,
+body.active-rdp .custom-bg {
+    display: none !important;
+}
+body.term-bg-image-active:not(.active-rdp) .term-main,
+body.term-bg-image-active:not(.active-rdp) .term-body,
+body.term-bg-image-active:not(.active-rdp) .term-instance,
+body.term-bg-image-active:not(.active-rdp) .term-instance .xterm {
+    background: transparent !important;
+}
 html[data-theme="dark"] .term-body {
     border-color: rgba(255, 255, 255, 0.08) !important;
 }

@@ -10738,7 +10738,7 @@ function buildTerminalTheme(savedColors) {
     var isLight = isLightThemeActive();
     var defaults = defaultSavedTermColors();
     var fg = isDefaultTermFg(savedColors.fg) ? defaults.fg : savedColors.fg;
-    var bg = isDefaultTermBg(savedColors.bg) ? (isLight ? 'rgba(255,255,255,0)' : 'rgba(10,10,26,0)') : savedColors.bg;
+    var bg = (isTerminalWallpaperActive() || isDefaultTermBg(savedColors.bg)) ? (isLight ? 'rgba(255,255,255,0)' : 'rgba(10,10,26,0)') : savedColors.bg;
     var cursor = isDefaultTermCursor(savedColors.cursor) ? defaults.cursor : savedColors.cursor;
     if (isLight) {
         return {
@@ -10919,7 +10919,7 @@ function applyBgColor(color) {
     if (activeIdx < 0 || !sessions[activeIdx] || !sessions[activeIdx].term) return;
     sessions.forEach(function (s) {
         if (s && s.kind !== 'rdp' && s.term) {
-            s.term.options.theme = Object.assign({}, s.term.options.theme, { background: color });
+            s.term.options.theme = Object.assign({}, s.term.options.theme, { background: isTerminalWallpaperActive() ? 'rgba(0,0,0,0)' : color });
         }
     });
     syncTerminalSurfaceBackground(color);
@@ -11296,6 +11296,7 @@ function applyEdgeScale(val) {
 
 var DEFAULT_BG_OVERLAY_OPACITY = 20;
 var _bgImageLoadSeq = 0;
+var _currentBgImageUrl = '';
 
 function sanitizeBgImageUrl(raw) {
     var str = String(raw || '').trim();
@@ -11362,6 +11363,84 @@ function isValidHexColor(val) {
     return typeof val === 'string' && /^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/.test(val.trim());
 }
 
+function getEffectiveBgImageUrl(settings, isTerminalView) {
+    settings = settings || loadSettings();
+    var loginUrl = sanitizeBgImageUrl(settings.bgImage);
+    if (!isTerminalView) return loginUrl;
+    if (settings.termBgImageEnabled === false) return '';
+    return sanitizeBgImageUrl(settings.termBgImage) || loginUrl;
+}
+
+function isTerminalWallpaperActive(settings) {
+    settings = settings || loadSettings();
+    return settings.termBgImageEnabled !== false && !!getEffectiveBgImageUrl(settings, true);
+}
+
+function syncTerminalWallpaperTheme() {
+    if (typeof sessions === 'undefined' || !Array.isArray(sessions)) return;
+    var savedColors = getSavedColors();
+    sessions.forEach(function (sess) {
+        if (sess && sess.kind !== 'rdp' && sess.term) {
+            sess.term.options.theme = buildTerminalTheme(savedColors);
+        }
+    });
+}
+
+function applyTermBgImageControls(settings) {
+    settings = settings || {};
+    var enabled = settings.termBgImageEnabled !== false;
+    var toggle = document.getElementById('toggleTermBgImage');
+    if (toggle) toggle.checked = enabled;
+    var input = document.getElementById('termBgImageUrl');
+    if (input) {
+        input.value = settings.termBgImage || '';
+        input.disabled = !enabled;
+    }
+    var btn = document.getElementById('termBgImageSaveBtn');
+    if (btn) btn.disabled = !enabled;
+    var row = document.getElementById('termBgImageRow');
+    if (row) row.classList.toggle('is-disabled', !enabled);
+}
+
+function syncActiveBackgroundView(opts) {
+    var s = (opts && opts.settings) || loadSettings();
+    var inTerminal = !!(document.body && document.body.classList.contains('terminal-active'));
+    var termBgActive = isTerminalWallpaperActive(s);
+    if (document.body) document.body.classList.toggle('term-bg-image-active', termBgActive);
+    setBgImage(getEffectiveBgImageUrl(s, inTerminal), opts);
+    if (opts && opts.refreshTermTheme) syncTerminalWallpaperTheme();
+}
+
+function toggleTermBgImageEffect() {
+    var toggle = document.getElementById('toggleTermBgImage');
+    var enabled = !!(toggle && toggle.checked);
+    var s = loadSettings();
+    s.termBgImageEnabled = enabled;
+    saveSettings(s);
+    applyTermBgImageControls(s);
+    syncActiveBackgroundView({ settings: s, refreshTermTheme: true });
+}
+
+function applyTermBgImage() {
+    var btn = document.getElementById('termBgImageSaveBtn');
+    var input = document.getElementById('termBgImageUrl');
+    var rawUrl = input ? input.value.trim() : '';
+    var safeUrl = rawUrl ? sanitizeBgImageUrl(rawUrl) : '';
+    if (rawUrl && !safeUrl) {
+        showToast('仅支持 http:// 或 https:// 图片链接', 'error');
+        return;
+    }
+    var s = loadSettings();
+    s.termBgImage = safeUrl;
+    var toggle = document.getElementById('toggleTermBgImage');
+    if (toggle) s.termBgImageEnabled = !!toggle.checked;
+    saveSettings(s);
+    applyTermBgImageControls(s);
+    syncActiveBackgroundView({ settings: s, notifyError: true, forceReload: true, refreshTermTheme: true });
+    if (btn) { btn.classList.add('saved'); btn.textContent = '已保存'; }
+    showToast(safeUrl ? 'SSH 终端壁纸已设置' : 'SSH 终端已恢复默认同登录页壁纸', 'success');
+}
+
 function applyBgImage() {
     var btn = document.getElementById('bgImageSaveBtn');
     var rawUrl = document.getElementById('bgImageUrl').value.trim();
@@ -11378,7 +11457,7 @@ function applyBgImage() {
     s.bgOverlayOpacity = normalizeBgOverlayOpacity(range ? range.value : s.bgOverlayOpacity);
     saveSettings(s);
     applyBgOverlaySettings(s);
-    setBgImage(safeUrl, { notifyError: true });
+    syncActiveBackgroundView({ settings: s, notifyError: true, forceReload: true, refreshTermTheme: true });
     if (btn) { btn.classList.add('saved'); btn.textContent = '已保存'; }
     showToast(safeUrl ? '背景已设置' : '背景已清除', 'success');
 }
@@ -11391,6 +11470,12 @@ function setBgImage(url, opts) {
     var seq = ++_bgImageLoadSeq;
     if (safeUrl) {
         if (img) {
+            if (safeUrl === _currentBgImageUrl && img.getAttribute('src') === safeUrl && !(opts && opts.forceReload)) {
+                el.style.backgroundImage = '';
+                el.style.display = 'block';
+                return;
+            }
+            _currentBgImageUrl = safeUrl;
             el.style.backgroundImage = '';
             img.onload = function () {
                 if (seq !== _bgImageLoadSeq) return;
@@ -11404,10 +11489,12 @@ function setBgImage(url, opts) {
             img.src = safeUrl;
             el.style.display = 'block';
         } else {
+            _currentBgImageUrl = safeUrl;
             el.style.backgroundImage = 'url("' + sanitizeCssBgImageUrl(safeUrl) + '")';
             el.style.display = 'block';
         }
     } else {
+        _currentBgImageUrl = '';
         if (img) {
             img.onload = null;
             img.onerror = null;
@@ -11432,6 +11519,7 @@ function renderBgSwatches() {
     document.getElementById('cardScaleLabel').textContent = (s.cardScale || 100) + '%';
     document.getElementById('edgeScaleLabel').textContent = (s.edgeScale || 100) + '%';
     document.getElementById('bgImageUrl').value = s.bgImage || '';
+    applyTermBgImageControls(s);
     applyBgOverlaySettings(s);
     document.getElementById('blurRange').value = s.blur != null ? s.blur : 20;
     document.getElementById('blurLabel').textContent = (s.blur != null ? s.blur : 20) + 'px';
@@ -11498,7 +11586,9 @@ function resetAllSettings() {
     document.documentElement.style.removeProperty('--blur');
     document.documentElement.style.removeProperty('--bg-overlay-opacity');
     applyBgOverlaySettings({ bgOverlayEnabled: true, bgOverlayOpacity: DEFAULT_BG_OVERLAY_OPACITY });
-    setBgImage('');
+    applyTermBgImageControls({ termBgImageEnabled: true, termBgImage: '' });
+    if (document.body) document.body.classList.remove('term-bg-image-active');
+    syncActiveBackgroundView({ settings: { bgImage: '', termBgImage: '', termBgImageEnabled: true }, refreshTermTheme: true });
     document.getElementById('particles').style.display = '';
     document.querySelector('.bg-animation').style.display = '';
     document.dispatchEvent(new Event('webssh:background-sync'));
@@ -11527,11 +11617,22 @@ function initSettings() {
     var s = loadSettings();
     applyPageZoom(s.zoom || 100);
     applyBgOverlaySettings(s);
-    if (s.bgImage) {
-        setBgImage(s.bgImage);
-    }
+    applyTermBgImageControls(s);
+    syncActiveBackgroundView({ settings: s });
     if (s.bgColor && isValidHexColor(s.bgColor)) {
         document.documentElement.style.setProperty('--bg', s.bgColor.trim());
+    }
+    var termBgImageInput = document.getElementById('termBgImageUrl');
+    if (termBgImageInput && !termBgImageInput._resetSaveBound) {
+        termBgImageInput._resetSaveBound = true;
+        termBgImageInput.addEventListener('input', function () {
+            var b = document.getElementById('termBgImageSaveBtn');
+            if (b && b.classList.contains('saved')) { b.classList.remove('saved'); b.textContent = '保存'; }
+        });
+    }
+    if (typeof document !== 'undefined' && document.addEventListener && !window._websshBgViewBound) {
+        window._websshBgViewBound = true;
+        document.addEventListener('webssh:viewchange', function () { syncActiveBackgroundView(); });
     }
     var bgImageInput = document.getElementById('bgImageUrl');
     if (bgImageInput && !bgImageInput._resetSaveBound) {
