@@ -1505,7 +1505,9 @@ function submitRdpAuthRetry() {
     var port = hp.port || 3389;
     var user = document.getElementById('rdpRetryUser').value.trim();
     var domain = document.getElementById('rdpRetryDomain').value.trim();
-    var pass = document.getElementById('rdpRetryPass').value;
+    var passEl = document.getElementById('rdpRetryPass');
+    var pass = typeof trimCredentialValue === 'function' ? trimCredentialValue(passEl.value) : String(passEl.value || '').trim();
+    if (passEl.value !== pass) passEl.value = pass;
     if (!host) { setRdpAuthRetryError('请填写主机地址。'); return; }
     if (!user) { setRdpAuthRetryError('请填写用户名。'); return; }
     if (!pass) { setRdpAuthRetryError('请输入密码。'); return; }
@@ -1574,7 +1576,9 @@ function connectRdpFromLogin() {
     var host = hp.host;
     var port = hp.port || 3389;
     var username = document.getElementById('username').value.trim();
-    var password = document.getElementById('password').value;
+    var passwordEl = document.getElementById('password');
+    var password = typeof trimCredentialValue === 'function' ? trimCredentialValue(passwordEl.value) : String(passwordEl.value || '').trim();
+    if (passwordEl.value !== password) passwordEl.value = password;
     document.getElementById('hostname').value = formatHostForInput(host);
     document.getElementById('port').value = port;
 

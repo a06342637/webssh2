@@ -543,6 +543,17 @@
                                 </span>
                             </div>
                             <div class="connection-settings-colors" id="connectionSettingsColors">
+                                <div class="color-section term-bg-mode-section">
+                                    <label>背景模式</label>
+                                    <div class="term-bg-mode-tabs" role="group" aria-label="终端背景模式">
+                                        <button type="button" class="term-bg-mode-btn" id="termBgModeWallpaperBtn" onclick="setTermBgImageEnabled(true)">壁纸背景</button>
+                                        <button type="button" class="term-bg-mode-btn" id="termBgModeSolidBtn" onclick="setTermBgImageEnabled(false)">纯色背景</button>
+                                    </div>
+                                    <div class="term-bg-veil-row" id="termMenuBgOverlayRow">
+                                        <span>遮罩暗度 <b id="termMenuBgOverlayLabel">20%</b></span>
+                                        <input type="range" id="termMenuBgOverlayRange" min="0" max="100" step="1" value="20" oninput="changeBgOverlayOpacity(this.value)">
+                                    </div>
+                                </div>
                                 <div class="color-section">
                                     <label>前景色（文字）</label>
                                     <div class="color-swatches" id="fgSwatches"></div>

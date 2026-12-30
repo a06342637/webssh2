@@ -330,10 +330,10 @@ test('password retry preserves the session proxy and trust scope', () => {
     };
     const fields = {
         retryHost: { value: 'new.example' }, retryPort: { value: '2222' },
-        retryUser: { value: 'deploy' }, retryPass: { value: 'new-password' },
+        retryUser: { value: '  deploy  ' }, retryPass: { value: '  new-password  ' },
     };
     const sandbox = loadFunctions(
-        ['decodeSSHInfoPayload', 'encodeSSHInfoPayload', 'submitSSHAuthRetry'],
+        ['decodeSSHInfoPayload', 'encodeSSHInfoPayload', 'trimCredentialValue', 'submitSSHAuthRetry'],
         {
             getActiveSSHAuthRetrySession: () => session,
             parseHostPortInput: (host, port) => ({ host, port: Number(port) }),
@@ -3777,8 +3777,6 @@ test('v0.7.12 SSH terminal supports shared and customizable wallpaper with share
 test('v0.7.13 active SSH tab redesign and reliable double-click IP copy', () => {
     assert.doesNotMatch(styleSource, /border-color:\s*#facc15/);
     assert.doesNotMatch(styleSource, /border-color:\s*#9a6700/);
-    assert.match(styleSource, /\.ssh-tab\.active::after\s*\{/);
-    assert.match(styleSource, /html\[data-theme="light"\] \.ssh-tab\.active::after\s*\{/);
     assert.match(styleSource, /\.ssh-tab\s*\{[^}]*user-select:\s*none/);
 
     const handleFn = extractFunction('handleTabClick');
@@ -3788,5 +3786,32 @@ test('v0.7.13 active SSH tab redesign and reliable double-click IP copy', () => 
     assert.match(extractFunction('copyIP'), /'已复制 IP: ' \+ host/);
 
     const version = fs.readFileSync(path.join(__dirname, '..', 'VERSION'), 'utf8').trim();
-    assert.equal(version, '0.7.13');
+    assert.match(version, /^\d+\.\d+\.\d+$/);
+});
+
+test('v0.7.14 SSH terminal chrome polish, transparent selection over wallpaper, in-menu bg switcher, and auto-trim credentials', () => {
+    assert.match(indexSource, /id="termBgModeWallpaperBtn"/);
+    assert.match(indexSource, /id="termBgModeSolidBtn"/);
+    assert.match(indexSource, /id="termMenuBgOverlayRange"/);
+    assert.match(indexSource, /id="termMenuBgOverlayLabel"/);
+
+    assert.match(styleSource, /\.custom-bg::after\{[^}]*var\(--bg-overlay-color,#000\)/);
+    assert.match(styleSource, /\.term-body \.xterm\.focus \.xterm-selection div\s*\{[^}]*background-color:\s*rgba\(56,\s*189,\s*248,\s*0\.30\)\s*!important/);
+    assert.doesNotMatch(styleSource, /\.ssh-tab\.active::after/);
+    assert.match(styleSource, /\.cmd-send\s*\{[^}]*background:\s*rgba\(255,\s*255,\s*255,\s*0\.08\)\s*!important/);
+
+    assert.match(extractFunction('setTermBgImageEnabled'), /saveSettings\(s\)/);
+    assert.match(extractFunction('syncBgOverlayTint'), /--bg-overlay-color/);
+    assert.match(extractFunction('trimCredentialValue'), /\.trim\(\)/);
+    assert.match(appSource, /CREDENTIAL_TRIM_INPUT_IDS = \[[\s\S]*'password'[\s\S]*'newTabPass'[\s\S]*'retryPass'[\s\S]*'rdpRetryPass'[\s\S]*'connBookmarkPassword'/);
+    assert.match(extractFunction('installCredentialTrimListeners'), /CREDENTIAL_TRIM_INPUT_IDS\.forEach/);
+    assert.match(extractFunction('buildSSHInfoFromForm'), /trimCredentialValue\(pwEl\.value\)/);
+    assert.match(extractFunction('addNewTab'), /trimCredentialValue\(pwEl\.value\)/);
+    assert.match(extractFunction('submitSSHAuthRetry'), /trimCredentialValue\(passEl\.value\)/);
+    assert.match(extractFunction('saveConnBookmarkEditor'), /trimCredentialValue\(passwordEl\.value\)/);
+    assert.match(rdpSource, /trimCredentialValue\(passwordEl\.value\)/);
+    assert.match(rdpSource, /trimCredentialValue\(passEl\.value\)/);
+
+    const version = fs.readFileSync(path.join(__dirname, '..', 'VERSION'), 'utf8').trim();
+    assert.equal(version, '0.7.14');
 });

@@ -355,15 +355,49 @@ function loadProxyConfig() {
     } catch (e) { }
 }
 
+function trimCredentialValue(val) {
+    return String(val == null ? '' : val).trim();
+}
+
+var CREDENTIAL_TRIM_INPUT_IDS = [
+    'hostname', 'username', 'password',
+    'proxyHost', 'proxyUser', 'proxyPass',
+    'newTabHost', 'newTabUser', 'newTabPass',
+    'newTabRelayHost', 'newTabRelayUser', 'newTabRelayPass',
+    'retryHost', 'retryUser', 'retryPass',
+    'rdpRetryHost', 'rdpRetryUser', 'rdpRetryPass',
+    'connBookmarkHostname', 'connBookmarkUsername', 'connBookmarkPassword'
+];
+
+function installCredentialTrimListeners() {
+    if (typeof document === 'undefined') return;
+    CREDENTIAL_TRIM_INPUT_IDS.forEach(function (id) {
+        var el = document.getElementById(id);
+        if (!el || el._credTrimBound) return;
+        el._credTrimBound = true;
+        function clean() {
+            var next = trimCredentialValue(el.value);
+            if (el.value !== next) el.value = next;
+        }
+        el.addEventListener('blur', clean);
+        el.addEventListener('paste', function () { setTimeout(clean, 0); });
+    });
+}
+
 function getProxyInfo() {
     if (!document.getElementById('enableProxy').checked) return {};
-    var h = document.getElementById('proxyHost').value.trim();
+    var h = trimCredentialValue(document.getElementById('proxyHost').value);
     if (!h) return {};
+    var u = trimCredentialValue(document.getElementById('proxyUser').value);
+    var p = trimCredentialValue(document.getElementById('proxyPass').value);
+    document.getElementById('proxyHost').value = h;
+    document.getElementById('proxyUser').value = u;
+    document.getElementById('proxyPass').value = p;
     return {
         proxyHost: h,
         proxyPort: parseInt(document.getElementById('proxyPort').value) || 1080,
-        proxyUser: document.getElementById('proxyUser').value,
-        proxyPass: document.getElementById('proxyPass').value
+        proxyUser: u,
+        proxyPass: p
     };
 }
 
@@ -465,7 +499,12 @@ function buildSSHInfoFromForm() {
         username: document.getElementById('username').value.trim() || 'root',
         logintype: at === 'key' ? 1 : 0
     };
-    if (at === 'password') { info.password = document.getElementById('password').value; }
+    if (at === 'password') {
+        var pwEl = document.getElementById('password');
+        var pwVal = trimCredentialValue(pwEl.value);
+        if (pwEl.value !== pwVal) pwEl.value = pwVal;
+        info.password = pwVal;
+    }
     else { info.privateKey = document.getElementById('privateKey').value; info.passphrase = document.getElementById('passphrase').value; }
     var proxy = getProxyInfo();
     if (proxy.proxyHost) { info.proxyHost = proxy.proxyHost; info.proxyPort = proxy.proxyPort; info.proxyUser = proxy.proxyUser; info.proxyPass = proxy.proxyPass; }
@@ -476,7 +515,7 @@ function buildSSHInfoFromForm() {
 
 function buildSSHInfoDirect(host, port, user, pass) {
     var hp = parseHostPortInput(host, port);
-    var info = { hostname: hp.host, port: hp.port, username: user || 'root', logintype: 0, password: pass || '' };
+    var info = { hostname: hp.host, port: hp.port, username: trimCredentialValue(user) || 'root', logintype: 0, password: trimCredentialValue(pass) };
     var proxy = getProxyInfo();
     if (proxy.proxyHost) { info.proxyHost = proxy.proxyHost; info.proxyPort = proxy.proxyPort; info.proxyUser = proxy.proxyUser; info.proxyPass = proxy.proxyPass; }
     var trustScope = getOrCreateTrustScope();
@@ -1482,8 +1521,11 @@ function submitSSHAuthRetry() {
     var hp = parseHostPortInput(document.getElementById('retryHost').value, document.getElementById('retryPort').value);
     var host = hp.host;
     var port = hp.port;
-    var user = document.getElementById('retryUser').value.trim() || 'root';
-    var pass = document.getElementById('retryPass').value;
+    var user = trimCredentialValue(document.getElementById('retryUser').value) || 'root';
+    var passEl = document.getElementById('retryPass');
+    var pass = trimCredentialValue(passEl.value);
+    if (passEl.value !== pass) passEl.value = pass;
+    document.getElementById('retryUser').value = user;
     if (!host) { setSSHAuthRetryError('请填写主机地址。'); return; }
     if (!pass) { setSSHAuthRetryError('请输入正确的密码。'); return; }
     document.getElementById('retryHost').value = formatHostForInput(host);
@@ -2743,8 +2785,8 @@ function addTabRelayConfig() {
         kind: addTabProtocol === 'rdp' ? document.getElementById('newTabRelayKind').value : 'socks5',
         host: host,
         port: parseInt(document.getElementById('newTabRelayPort').value, 10) || 1080,
-        username: document.getElementById('newTabRelayUser').value.trim(),
-        password: document.getElementById('newTabRelayPass').value
+        username: trimCredentialValue(document.getElementById('newTabRelayUser').value),
+        password: trimCredentialValue(document.getElementById('newTabRelayPass').value)
     };
 }
 
@@ -2759,9 +2801,12 @@ function addNewTab() {
     var h = hp.host;
     if (!h) { showToast('请输入主机地址', 'error'); return; }
     var p = hp.port || fallbackPort;
-    var u = document.getElementById('newTabUser').value.trim() ||
+    var u = trimCredentialValue(document.getElementById('newTabUser').value) ||
         (addTabProtocol === 'rdp' ? 'Administrator' : 'root');
-    var pw = document.getElementById('newTabPass').value;
+    var pwEl = document.getElementById('newTabPass');
+    var pw = trimCredentialValue(pwEl.value);
+    if (pwEl.value !== pw) pwEl.value = pw;
+    document.getElementById('newTabUser').value = u;
     document.getElementById('newTabHost').value = formatHostForInput(h);
     document.getElementById('newTabPort').value = p;
 
@@ -6048,7 +6093,9 @@ function saveConnBookmarkEditor(event) {
     delete item.password;
     delete item.privateKey;
     delete item.passphrase;
-    var password = document.getElementById('connBookmarkPassword').value;
+    var passwordEl = document.getElementById('connBookmarkPassword');
+    var password = trimCredentialValue(passwordEl.value);
+    if (passwordEl.value !== password) passwordEl.value = password;
     if (savePasswords && authType === 'password' && password) item.password = password;
     if (index >= 0) bookmarks[index] = item; else bookmarks.push(item);
     if (!saveBM(CBK, bookmarks)) { showToast('浏览器存储失败，连接书签未保存', 'error'); return false; }
@@ -10776,7 +10823,7 @@ function buildTerminalTheme(savedColors) {
             foreground: fg,
             cursor: cursor,
             cursorAccent: '#f8fafc',
-            selectionBackground: 'rgba(0,136,204,.25)',
+            selectionBackground: 'rgba(2,132,199,.24)',
             black: '#0f172a',
             red: '#d7265a',
             green: '#008844',
@@ -10800,7 +10847,7 @@ function buildTerminalTheme(savedColors) {
         foreground: fg,
         cursor: cursor,
         cursorAccent: '#0a0a1a',
-        selectionBackground: 'rgba(0,212,255,.25)',
+        selectionBackground: 'rgba(56,189,248,.30)',
         black: '#1a1a2e',
         red: '#ff006e',
         green: '#00ff88',
@@ -10890,6 +10937,9 @@ function renderSwatches() {
     renderSwatchGroup('fgSwatches', FG_COLORS, colors.fg, applyFgColor);
     renderSwatchGroup('bgSwatches', BG_COLORS, colors.bg, applyBgColor);
     renderSwatchGroup('cursorSwatches', CURSOR_COLORS, colors.cursor, applyCursorColor);
+    var s = loadSettings();
+    applyTermBgImageControls(s);
+    applyBgOverlaySettings(s);
 }
 
 function renderSwatchGroup(containerId, palette, active, onClick) {
@@ -10954,6 +11004,7 @@ function applyBgColor(color) {
     });
     syncTerminalSurfaceBackground(color);
     var c = getSavedColors(); c.bg = color; saveColors(c.fg, c.bg, c.cursor);
+    syncBgOverlayTint();
     document.getElementById('bgCustomColor').value = color;
     renderSwatches();
 }
@@ -10970,6 +11021,7 @@ function resetTermColors() {
     safeStorageRemove(COLOR_KEY);
     var defaults = defaultSavedTermColors();
     syncTerminalSurfaceBackground('');
+    syncBgOverlayTint();
     sessions.forEach(function (s) {
         if (s && s.kind !== 'rdp' && s.term) {
             s.term.options.theme = buildTerminalTheme(defaults);
@@ -11369,6 +11421,13 @@ function applyBgOverlaySettings(settings) {
     if (label) label.textContent = opacity + '%';
     var row = document.getElementById('bgOverlayOpacityRow');
     if (row) row.classList.toggle('is-disabled', !enabled);
+    var menuRange = document.getElementById('termMenuBgOverlayRange');
+    if (menuRange) {
+        menuRange.value = opacity;
+        menuRange.disabled = !enabled;
+    }
+    var menuLabel = document.getElementById('termMenuBgOverlayLabel');
+    if (menuLabel) menuLabel.textContent = opacity + '%';
 }
 
 function toggleBgOverlayEffect() {
@@ -11416,6 +11475,32 @@ function syncTerminalWallpaperTheme() {
     });
 }
 
+function syncBgOverlayTint() {
+    var root = document.documentElement;
+    if (!root || !root.style) return;
+    var inTerminal = !!(document.body && document.body.classList.contains('terminal-active'));
+    if (inTerminal && isTerminalWallpaperActive()) {
+        var savedColors = getSavedColors();
+        if (savedColors && !isDefaultTermBg(savedColors.bg) && isValidHexColor(savedColors.bg)) {
+            root.style.setProperty('--bg-overlay-color', savedColors.bg.trim());
+            return;
+        }
+    }
+    root.style.removeProperty('--bg-overlay-color');
+}
+
+function setTermBgImageEnabled(enabled) {
+    enabled = !!enabled;
+    var s = loadSettings();
+    s.termBgImageEnabled = enabled;
+    saveSettings(s);
+    applyTermBgImageControls(s);
+    syncActiveBackgroundView({ settings: s, refreshTermTheme: true });
+    if (enabled && !getEffectiveBgImageUrl(s, true)) {
+        showToast('请先在右侧「设置 → 背景图片」中填写壁纸链接', 'info');
+    }
+}
+
 function applyTermBgImageControls(settings) {
     settings = settings || {};
     var enabled = settings.termBgImageEnabled !== false;
@@ -11430,6 +11515,14 @@ function applyTermBgImageControls(settings) {
     if (btn) btn.disabled = !enabled;
     var row = document.getElementById('termBgImageRow');
     if (row) row.classList.toggle('is-disabled', !enabled);
+    var wpBtn = document.getElementById('termBgModeWallpaperBtn');
+    if (wpBtn) wpBtn.classList.toggle('active', enabled);
+    var solidBtn = document.getElementById('termBgModeSolidBtn');
+    if (solidBtn) solidBtn.classList.toggle('active', !enabled);
+    var menuOverlayRow = document.getElementById('termMenuBgOverlayRow');
+    if (menuOverlayRow) menuOverlayRow.classList.toggle('is-disabled', !enabled);
+    var menuOverlayRange = document.getElementById('termMenuBgOverlayRange');
+    if (menuOverlayRange) menuOverlayRange.disabled = !enabled || settings.bgOverlayEnabled === false;
 }
 
 function syncActiveBackgroundView(opts) {
@@ -11438,6 +11531,7 @@ function syncActiveBackgroundView(opts) {
     var termBgActive = isTerminalWallpaperActive(s);
     if (document.body) document.body.classList.toggle('term-bg-image-active', termBgActive);
     setBgImage(getEffectiveBgImageUrl(s, inTerminal), opts);
+    syncBgOverlayTint();
     if (opts && opts.refreshTermTheme) syncTerminalWallpaperTheme();
 }
 
@@ -11664,6 +11758,7 @@ function initSettings() {
         window._websshBgViewBound = true;
         document.addEventListener('webssh:viewchange', function () { syncActiveBackgroundView(); });
     }
+    installCredentialTrimListeners();
     var bgImageInput = document.getElementById('bgImageUrl');
     if (bgImageInput && !bgImageInput._resetSaveBound) {
         bgImageInput._resetSaveBound = true;
