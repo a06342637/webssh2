@@ -1362,7 +1362,7 @@ html[data-theme="light"]{--net-rx-line:#0f766e;--net-tx-line:#b45309;--net-rx-ba
 .ssh-tab .tab-info{background:#050505;color:#fff}
 .ssh-tab .ssh-state-label{font-size:10px;line-height:1.2;white-space:nowrap;flex-shrink:0}
 .ssh-tab.ssh-disconnected,.ssh-tab.ssh-disconnected.active{border-color:rgba(255,77,79,.7);background:rgba(255,77,79,.08)}
-.ssh-tab.active:not(.is-rdp){border-color:#facc15}
+
 .ssh-tab.ssh-disconnected .tab-ip,.ssh-tab.ssh-disconnected .ssh-state-label{color:#ff4d4f!important}
 .ssh-tab.ssh-connecting .ssh-state-label{color:#eab308}
 
@@ -1373,7 +1373,7 @@ html[data-theme="light"] .tb-btn:hover,html[data-theme="light"] .tab-add-btn:hov
 html[data-theme="light"] .ssh-tab,html[data-theme="light"] .ssh-tab .tab-ip,html[data-theme="light"] .ssh-tab.active .tab-ip{color:#111827}
 html[data-theme="light"] .ssh-tab.active{background:#e5e7eb;border-color:rgba(17,24,39,.22);color:#111827}
 html[data-theme="light"] .ssh-tab.ssh-disconnected{border-color:#dc2626;background:#fff1f2}
-html[data-theme="light"] .ssh-tab.active:not(.is-rdp){border-color:#9a6700}
+
 html[data-theme="light"] .ssh-tab.ssh-disconnected .tab-ip,html[data-theme="light"] .ssh-tab.ssh-disconnected .ssh-state-label{color:#dc2626!important}
 html[data-theme="light"] .cmd-bar{background:#e5e7eb;border-top-color:rgba(17,24,39,.1);backdrop-filter:none;-webkit-backdrop-filter:none}
 html[data-theme="light"] .cmd-input{background:var(--terminal-light-command);border-color:rgba(17,24,39,.12);color:#fff;box-shadow:none}
@@ -4987,6 +4987,115 @@ html[data-theme="light"] .term-conn-banner {
     }
     .warp-action-btn {
         width: 100%;
+    }
+}
+
+/* Refined active SSH/RDP tab design (v0.7.13) */
+.ssh-tab {
+    position: relative;
+    overflow: hidden;
+    user-select: none;
+    -webkit-user-select: none;
+    background: rgba(255, 255, 255, 0.035) !important;
+    border: 1px solid rgba(255, 255, 255, 0.08) !important;
+    color: rgba(226, 232, 240, 0.72);
+}
+.ssh-tab .tab-ip {
+    color: inherit;
+}
+.ssh-tab:hover {
+    background: rgba(255, 255, 255, 0.07) !important;
+    border-color: rgba(255, 255, 255, 0.16) !important;
+    color: #f1f5f9;
+}
+.ssh-tab.active {
+    background: linear-gradient(180deg, rgba(30, 41, 59, 0.92), rgba(15, 23, 42, 0.94)) !important;
+    border-color: rgba(56, 189, 248, 0.36) !important;
+    color: #f8fafc !important;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.10), 0 2px 10px rgba(0, 0, 0, 0.32) !important;
+}
+.ssh-tab.active .tab-ip {
+    color: #f8fafc;
+}
+.ssh-tab.active::after {
+    content: '';
+    position: absolute;
+    left: 12px;
+    right: 12px;
+    bottom: 0;
+    height: 2px;
+    border-radius: 2px 2px 0 0;
+    background: linear-gradient(90deg, #00d4ff, #6366f1);
+    box-shadow: 0 0 8px rgba(0, 212, 255, 0.45);
+    pointer-events: none;
+}
+.ssh-tab.ssh-disconnected.active {
+    border-color: rgba(255, 77, 79, 0.55) !important;
+}
+.ssh-tab.ssh-disconnected.active::after {
+    background: #ff4d4f;
+    box-shadow: 0 0 8px rgba(255, 77, 79, 0.45);
+}
+html[data-theme="light"] .ssh-tab {
+    background: rgba(15, 23, 42, 0.04) !important;
+    border-color: rgba(15, 23, 42, 0.09) !important;
+    color: #475569;
+}
+html[data-theme="light"] .ssh-tab:hover {
+    background: rgba(15, 23, 42, 0.07) !important;
+    border-color: rgba(15, 23, 42, 0.16) !important;
+    color: #0f172a;
+}
+html[data-theme="light"] .ssh-tab.active {
+    background: #ffffff !important;
+    border-color: rgba(2, 132, 199, 0.32) !important;
+    color: #0f172a !important;
+    box-shadow: 0 2px 8px rgba(15, 23, 42, 0.08), inset 0 1px 0 rgba(255, 255, 255, 0.9) !important;
+}
+html[data-theme="light"] .ssh-tab.active .tab-ip {
+    color: #0f172a;
+}
+html[data-theme="light"] .ssh-tab.active::after {
+    background: linear-gradient(90deg, #0284c7, #6366f1);
+    box-shadow: none;
+}
+html[data-theme="light"] .ssh-tab.ssh-disconnected.active {
+    border-color: rgba(220, 38, 38, 0.45) !important;
+    background: #fff1f2 !important;
+}
+html[data-theme="light"] .ssh-tab.ssh-disconnected.active::after {
+    background: #dc2626;
+}
+@media (prefers-color-scheme: light) {
+    html:not([data-theme]) .ssh-tab {
+        background: rgba(15, 23, 42, 0.04) !important;
+        border-color: rgba(15, 23, 42, 0.09) !important;
+        color: #475569;
+    }
+    html:not([data-theme]) .ssh-tab:hover {
+        background: rgba(15, 23, 42, 0.07) !important;
+        border-color: rgba(15, 23, 42, 0.16) !important;
+        color: #0f172a;
+    }
+    html:not([data-theme]) .ssh-tab.active {
+        background: #ffffff !important;
+        border-color: rgba(2, 132, 199, 0.32) !important;
+        color: #0f172a !important;
+        box-shadow: 0 2px 8px rgba(15, 23, 42, 0.08), inset 0 1px 0 rgba(255, 255, 255, 0.9) !important;
+    }
+    html:not([data-theme]) .ssh-tab.active .tab-ip {
+        color: #0f172a;
+    }
+    html:not([data-theme]) .ssh-tab.active::after {
+        background: linear-gradient(90deg, #0284c7, #6366f1);
+        box-shadow: none;
+    }
+    html:not([data-theme]) .ssh-tab.ssh-disconnected.active {
+        border-color: rgba(220, 38, 38, 0.45) !important;
+        background: #fff1f2 !important;
+    }
+    html:not([data-theme]) .ssh-tab.ssh-disconnected.active::after {
+        background: #dc2626;
     }
 }
 

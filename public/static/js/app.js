@@ -1128,6 +1128,34 @@ function switchTab(idx, userActivated) {
     renderSftpTransfers(s);
 }
 
+var _lastTabClick = { idx: -1, time: 0 };
+
+function handleTabClick(event, idx) {
+    if (idx < 0 || idx >= sessions.length) return;
+    var now = Date.now();
+    var isDoubleClick = (_lastTabClick.idx === idx && (now - _lastTabClick.time) <= 360);
+    if (isDoubleClick) {
+        _lastTabClick.idx = -1;
+        _lastTabClick.time = 0;
+        var sess = sessions[idx];
+        if (sess && sess.hostname) {
+            copyIP(formatHostForInput(sess.hostname));
+        }
+        if (activeIdx !== idx) switchTab(idx, true);
+        return;
+    }
+    _lastTabClick.idx = idx;
+    _lastTabClick.time = now;
+    if (activeIdx !== idx) {
+        switchTab(idx, true);
+    } else {
+        var cur = sessions[idx];
+        if (cur && cur.kind !== 'rdp' && cur.term) {
+            try { cur.term.focus(); } catch (e) { }
+        }
+    }
+}
+
 function renderTabs() {
     var bar = document.getElementById('tabBar');
     var addBtn = '<button class="tab-add-btn" onclick="event.stopPropagation();showAddTab()" title="新建连接">' +
@@ -1139,10 +1167,10 @@ function renderTabs() {
             // ——那套指标是通过 SSH 执行命令采集的。
             var stateCls = s._connected ? 'rdp-tab-badge live' : 'rdp-tab-badge';
             var rdpDotCls = s._connected ? 'is-connected' : (s._connectionState === 'connecting' ? 'is-connecting' : 'is-disconnected');
-            return '<div class="' + cls + ' is-rdp" onclick="switchTab(' + i + ',true)">' +
+            return '<div class="' + cls + ' is-rdp" onclick="handleTabClick(event,' + i + ')" title="单击切换标签，双击复制 IP">' +
                 '<span class="tab-main"><span class="tab-status-dot ' + rdpDotCls + '" aria-hidden="true"></span><span class="' + stateCls + '" title="远程桌面">' +
                 '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="12" height="12"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8M12 17v4"/></svg></span>' +
-                '<span class="tab-ip" ondblclick="event.stopPropagation();copyIP(sessions[' + i + '].hostname)" title="单击切换标签，双击复制 IP">' + esc(formatHostForInput(s.hostname)) + '</span></span>' +
+                '<span class="tab-ip">' + esc(formatHostForInput(s.hostname)) + '</span></span>' +
                 '<button class="tab-close" onclick="event.stopPropagation();closeTab(' + i + ')">' +
                 '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg></button></div>';
         }
@@ -1158,8 +1186,8 @@ function renderTabs() {
         }
         var lowerHost = String(s.hostname || '').toLowerCase();
         var envCls = /prod|prd|online|master|db/.test(lowerHost) ? ' env-prod' : (/test|dev|stage|staging|local|qa/.test(lowerHost) ? ' env-test' : '');
-        return '<div class="' + cls + ' ssh-' + state + envCls + '" onclick="switchTab(' + i + ',true)">' +
-            '<span class="tab-main"><span class="tab-status-dot ' + dotCls + '" title="' + dotTitle + '" aria-hidden="true"></span><span class="tab-ip" ondblclick="event.stopPropagation();copyIP(sessions[' + i + '].hostname)" title="单击切换标签 (Alt+' + (i + 1) + ')，双击复制 IP">' + esc(formatHostForInput(s.hostname)) + '</span>' +
+        return '<div class="' + cls + ' ssh-' + state + envCls + '" onclick="handleTabClick(event,' + i + ')" title="单击切换标签 (Alt+' + (i + 1) + ')，双击复制 IP">' +
+            '<span class="tab-main"><span class="tab-status-dot ' + dotCls + '" title="' + dotTitle + '" aria-hidden="true"></span><span class="tab-ip">' + esc(formatHostForInput(s.hostname)) + '</span>' +
             latBadge +
             stateBadge +
             '<button class="tab-info" onclick="event.stopPropagation();openServerInfoModal(' + i + ')" title="服务器详情">' +
@@ -10555,7 +10583,7 @@ function termClear() {
     hideCtxMenu();
 }
 
-function fallbackCopy(text) {
+function fallbackCopy(text, toastMsg) {
     var previousFocus = document.activeElement;
     var selectionStart = previousFocus && previousFocus.selectionStart;
     var selectionEnd = previousFocus && previousFocus.selectionEnd;
@@ -10571,25 +10599,25 @@ function fallbackCopy(text) {
             if (typeof selectionStart === 'number' && typeof previousFocus.setSelectionRange === 'function') previousFocus.setSelectionRange(selectionStart, selectionEnd);
         } catch (e) { }
     }
-    if (copied) showCopyToast();
+    if (copied) showCopyToast(toastMsg);
     else showToast('复制失败，请使用浏览器的复制菜单或快捷键', 'error');
     return copied;
 }
 
-function copyTextToClipboard(text) {
-    if (!navigator.clipboard || typeof navigator.clipboard.writeText !== 'function') return Promise.resolve(fallbackCopy(text));
+function copyTextToClipboard(text, toastMsg) {
+    if (!navigator.clipboard || typeof navigator.clipboard.writeText !== 'function') return Promise.resolve(fallbackCopy(text, toastMsg));
     try {
         return Promise.resolve(navigator.clipboard.writeText(text)).then(function () {
-            showCopyToast();
+            showCopyToast(toastMsg);
             return true;
-        }, function () { return fallbackCopy(text); });
-    } catch (e) { return Promise.resolve(fallbackCopy(text)); }
+        }, function () { return fallbackCopy(text, toastMsg); });
+    } catch (e) { return Promise.resolve(fallbackCopy(text, toastMsg)); }
 }
 
-function showCopyToast() {
+function showCopyToast(msg) {
     var d = document.createElement('div');
     d.className = 'copy-toast';
-    d.textContent = '已复制到剪贴板';
+    d.textContent = msg || '已复制到剪贴板';
     document.body.appendChild(d);
     setTimeout(function () { d.remove(); }, 1400);
 }
@@ -10693,7 +10721,9 @@ function sendCmdInput() {
 
 // ==================== Copy IP ====================
 function copyIP(ip) {
-    return copyTextToClipboard(ip);
+    var host = String(ip || '').trim();
+    if (!host) return Promise.resolve(false);
+    return copyTextToClipboard(host, '已复制 IP: ' + host);
 }
 
 // ==================== Font Size ====================

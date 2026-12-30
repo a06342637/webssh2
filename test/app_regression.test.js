@@ -3771,5 +3771,22 @@ test('v0.7.12 SSH terminal supports shared and customizable wallpaper with share
     assert.match(extractFunction('initSettings'), /addEventListener\('webssh:viewchange'/);
 
     const version = fs.readFileSync(path.join(__dirname, '..', 'VERSION'), 'utf8').trim();
-    assert.equal(version, '0.7.12');
+    assert.match(version, /^\d+\.\d+\.\d+$/);
+});
+
+test('v0.7.13 active SSH tab redesign and reliable double-click IP copy', () => {
+    assert.doesNotMatch(styleSource, /border-color:\s*#facc15/);
+    assert.doesNotMatch(styleSource, /border-color:\s*#9a6700/);
+    assert.match(styleSource, /\.ssh-tab\.active::after\s*\{/);
+    assert.match(styleSource, /html\[data-theme="light"\] \.ssh-tab\.active::after\s*\{/);
+    assert.match(styleSource, /\.ssh-tab\s*\{[^}]*user-select:\s*none/);
+
+    const handleFn = extractFunction('handleTabClick');
+    assert.match(handleFn, /copyIP\(formatHostForInput\(sess\.hostname\)\)/);
+    assert.match(handleFn, /switchTab\(idx,\s*true\)/);
+    assert.match(extractFunction('renderTabs'), /onclick="handleTabClick\(event,/);
+    assert.match(extractFunction('copyIP'), /'已复制 IP: ' \+ host/);
+
+    const version = fs.readFileSync(path.join(__dirname, '..', 'VERSION'), 'utf8').trim();
+    assert.equal(version, '0.7.13');
 });
