@@ -3798,7 +3798,7 @@ test('v0.7.14 SSH terminal chrome polish, transparent selection over wallpaper, 
     assert.match(styleSource, /\.custom-bg::after\{[^}]*var\(--bg-overlay-color,#000\)/);
     assert.match(styleSource, /\.term-body \.xterm\.focus \.xterm-selection div\s*\{[^}]*background-color:\s*rgba\(56,\s*189,\s*248,\s*0\.30\)\s*!important/);
     assert.doesNotMatch(styleSource, /\.ssh-tab\.active::after/);
-    assert.match(styleSource, /\.cmd-send\s*\{[^}]*background:\s*rgba\(255,\s*255,\s*255,\s*0\.08\)\s*!important/);
+    assert.match(styleSource, /\.cmd-send\s*\{[^}]*background:\s*rgba\(255,\s*255,\s*255,\s*0\.09\)\s*!important/);
 
     assert.match(extractFunction('setTermBgImageEnabled'), /saveSettings\(s\)/);
     assert.match(extractFunction('syncBgOverlayTint'), /--bg-overlay-color/);
@@ -3813,5 +3813,14 @@ test('v0.7.14 SSH terminal chrome polish, transparent selection over wallpaper, 
     assert.match(rdpSource, /trimCredentialValue\(passEl\.value\)/);
 
     const version = fs.readFileSync(path.join(__dirname, '..', 'VERSION'), 'utf8').trim();
-    assert.equal(version, '0.7.14');
+    assert.match(version, /^\d+\.\d+\.\d+$/);
+});
+
+test('v0.7.15 dark-mode terminal chrome overrides legacy flat-black specificity so active SSH tab stands out clearly', () => {
+    assert.match(styleSource, /html\[data-theme="dark"\]\s+\.ssh-tab\.active,\s*html:not\(\[data-theme\]\)\s+\.ssh-tab\.active\s*\{[^}]*background:\s*rgba\(255,\s*255,\s*255,\s*0\.16\)\s*!important/);
+    assert.match(styleSource, /html\[data-theme="dark"\]\s+\.tab-add-btn,\s*html:not\(\[data-theme\]\)\s+\.tab-add-btn\s*\{[^}]*background:\s*transparent\s*!important/);
+    assert.match(styleSource, /html\[data-theme="dark"\]\s+\.term-topbar\.glass-bar/);
+
+    const version = fs.readFileSync(path.join(__dirname, '..', 'VERSION'), 'utf8').trim();
+    assert.equal(version, '0.7.15');
 });
